@@ -9,11 +9,16 @@ import { Check, Loader, Plus, X, ArrowRight, ArrowLeft } from 'lucide-react';
 import styles from './ProtocolSelection.module.css';
 import { T, useT, useTranslationContext } from './T';
 import ConfirmationModal from './ConfirmationModal';
+import CompoundInput from './shared/CompoundInput';
+import {
+    CompoundDraft, MeasureInputValue, MeasureReading,
+    compoundKindOf, isCompoundMeasure, isMeasureInputComplete, toMeasureReading,
+} from '../utils/measures/measureInput';
 
 /** What the caretaker entered on this page; kept by the parent so it survives going to the next page and back. */
 export interface ProtocolSelectionDraft {
     selectedProtocolIds: string[];
-    measureValues: Record<string, number | string>;
+    measureValues: Record<string, MeasureInputValue>;
     selectedAdhocProblemId: string;
 }
 
@@ -25,8 +30,8 @@ interface ProtocolSelectionProps {
     problems: PatientProblem[];
     treatmentNumber: number;
     isSensitivityTestCompleted?: boolean;
-    onProtocolSelect: (protocolIds: string[], problemIds: string[], measureReadings: Array<{ measureId: string; value: string | number }>) => void;
-    onTargetedPainSelect?: (protocol: Protocol, measureReadings: { measureId: string; value: string | number }[], problemId?: string) => void;
+    onProtocolSelect: (protocolIds: string[], problemIds: string[], measureReadings: MeasureReading[]) => void;
+    onTargetedPainSelect?: (protocol: Protocol, measureReadings: MeasureReading[], problemId?: string) => void;
     onBack: () => void;
     onExit: () => void;
     onRequestMissingProblem?: (problemName: string) => void;
@@ -56,8 +61,10 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
     treatmentNumber,
     isSensitivityTestCompleted,
 }) => {
-    const { language, direction } = useTranslationContext();
+    const { language, direction, registerString, getTranslation } = useTranslationContext();
     const StartIcon = direction === 'rtl' ? ArrowLeft : ArrowRight;
+    // Translator for the compound-measure input's fixed strings (registers each like <T> does)
+    const translate = useCallback((text: string) => { registerString(text); return getTranslation(text); }, [registerString, getTranslation]);
     const tLoading = useT('Loading...');
     const tExit = useT('Exit');
     const tBack = useT('Back');
@@ -80,7 +87,7 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
     const [selectedProtocolIds, setSelectedProtocolIds] = useState<Set<string>>(() => new Set(initialDraft?.selectedProtocolIds ?? []));
     const [selectedProblemIds, setSelectedProblemIds] = useState<Set<string>>(new Set());
     const [isSensitivityRequired, setIsSensitivityRequired] = useState(false);
-    const [measureValues, setMeasureValues] = useState<Record<string, number | string>>(() => initialDraft?.measureValues ?? {});
+    const [measureValues, setMeasureValues] = useState<Record<string, MeasureInputValue>>(() => initialDraft?.measureValues ?? {});
     const [selectedAdhocProblemId, setSelectedAdhocProblemId] = useState<string>(() => initialDraft?.selectedAdhocProblemId ?? '');
     const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -214,7 +221,7 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
         return allMeasures.filter(m => measureIds.has(m.id));
     }, [selectedProtocols, allMeasures]);
 
-    const handleMeasureChange = (measureId: string, val: number | string) => {
+    const handleMeasureChange = (measureId: string, val: MeasureInputValue) => {
         setMeasureValues(prev => ({ ...prev, [measureId]: val }));
     };
 
@@ -242,11 +249,8 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
         });
 
         const readings = activeMeasures
-            .filter(m => measureValues[m.id] !== undefined && measureValues[m.id] !== '')
-            .map(m => ({
-                measureId: m.id,
-                value: measureValues[m.id],
-            }));
+            .map(m => toMeasureReading(m, measureValues[m.id]))
+            .filter((r): r is MeasureReading => r !== null);
 
         const selectedAdhoc = adhocProtocols.find(p => selectedProtocolIds.has(p.id) && p.type === 'ad-hoc');
         if (selectedAdhoc && onTargetedPainSelect) {
@@ -256,7 +260,7 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
         }
     };
 
-    const isStartEnabled = !isSubmitting && selectedProtocolIds.size > 0 && activeMeasures.every(m => measureValues[m.id] !== undefined && measureValues[m.id] !== '');
+    const isStartEnabled = !isSubmitting && selectedProtocolIds.size > 0 && activeMeasures.every(m => isMeasureInputComplete(m, measureValues[m.id]));
 
     if (isLoading) {
         return (
@@ -382,13 +386,27 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
                             {activeMeasures.map(measure => {
                                 const name = getMLValue(measure.name, language);
                                 const value = measureValues[measure.id] ?? '';
+                                if (isCompoundMeasure(measure)) {
+                                    return (
+                                        <div key={measure.id} className={styles.measureItem}>
+                                            <label className={styles.measureLabel}>{name}</label>
+                                            <CompoundInput
+                                                kind={compoundKindOf(measure)}
+                                                value={typeof value === 'object' ? value : undefined}
+                                                onChange={(draft: CompoundDraft) => handleMeasureChange(measure.id, draft)}
+                                                t={translate}
+                                                measureName={name}
+                                            />
+                                        </div>
+                                    );
+                                }
                                 return (
                                     <div key={measure.id} className={styles.measureItem}>
                                         <label className={styles.measureLabel}>{name}</label>
                                         <input
                                             type="number"
                                             className={styles.measureInput}
-                                            value={value}
+                                            value={typeof value === 'object' ? '' : value}
                                             min={measure.min}
                                             max={measure.max}
                                             placeholder={`${measure.min ?? 0} – ${measure.max ?? 10}`}

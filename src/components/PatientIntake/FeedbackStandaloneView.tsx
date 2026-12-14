@@ -5,11 +5,19 @@ import { Loader, CheckCircle, AlertTriangle, Activity, Info, Calendar } from 'lu
 import styles from './FeedbackStandaloneView.module.css';
 import TreatmentSummary from './TreatmentSummary';
 import { TreatmentSession } from '../../types/treatmentSession';
+import CompoundInput from '../shared/CompoundInput';
+import { COMPOUND_STRINGS_HE } from '../../utils/measures/compound';
+import {
+    MeasureInputValue,
+    compoundKindOf, isCompoundMeasure, isMeasureInputComplete, toMeasureReading,
+} from '../../utils/measures/measureInput';
 
 interface MeasureDef {
     id: string;
     name: any;
     description: any;
+    type?: string;
+    compoundKind?: string;
     min: number;
     max: number;
     improvementDirection: 'UP' | 'DOWN';
@@ -94,7 +102,7 @@ const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) 
 
     // Form state
     const [feedbackText, setFeedbackText] = useState('');
-    const [measureValues, setMeasureValues] = useState<Record<string, string | number>>({});
+    const [measureValues, setMeasureValues] = useState<Record<string, MeasureInputValue>>({});
 
     useEffect(() => {
         const fetchSession = async () => {
@@ -118,7 +126,7 @@ const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) 
         fetchSession();
     }, [sessionId]);
 
-    const handleMeasureChange = (measureId: string, value: string | number) => {
+    const handleMeasureChange = (measureId: string, value: MeasureInputValue) => {
         setMeasureValues(prev => ({ ...prev, [measureId]: value }));
     };
 
@@ -131,9 +139,17 @@ const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) 
             const docRef = doc(db, 'feedback_sessions', sessionId);
             // Notice: The trigger expects exact structure.
             // and the firestore rules only allow specific keys: ['responses', 'status', 'completedAt', 'feedbackText']
+            // responses: measureId → number (simple) or { value, compound } (compound measure:
+            // the 0–10 score plus the entered count and unit); onFeedbackSessionComplete stores both.
+            const responses: Record<string, unknown> = {};
+            for (const m of session.measures || []) {
+                const reading = toMeasureReading(m, measureValues[m.id]);
+                if (!reading) continue;
+                responses[m.id] = reading.compound ? { value: reading.value, compound: reading.compound } : reading.value;
+            }
             await updateDoc(docRef, {
                 status: 'completed',
-                responses: measureValues,
+                responses,
                 feedbackText: feedbackText,
                 completedAt: serverTimestamp(),
                 event: 'post'
@@ -151,6 +167,8 @@ const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) 
     const lang = session?.language || 'he';
     const isRtl = lang === 'he' || lang === 'ar';
     const t = (key: string) => translations[key]?.[lang] || translations[key]?.['en'] || key;
+    // Compound-measure input strings: Hebrew from the shared table, English as written.
+    const tCompound = (key: string) => (lang === 'he' ? COMPOUND_STRINGS_HE[key] || key : key);
 
     if (isLoading) {
         return (
@@ -185,7 +203,7 @@ const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) 
     }
 
     const measures = session.measures || [];
-    const isFormValid = measures.every(m => measureValues[m.id] !== undefined && measureValues[m.id] !== '');
+    const isFormValid = measures.every(m => isMeasureInputComplete(m, measureValues[m.id]));
 
     return (
         <div className={styles.cardContainer} dir={isRtl ? 'rtl' : 'ltr'}>
@@ -231,15 +249,25 @@ const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) 
                                                 <span className={styles.measureName}>{getMLValue(measure.name, lang)}</span>
                                                 <span className={styles.measureDesc}>{getMLValue(measure.description, lang)}</span>
                                             </div>
+                                            {isCompoundMeasure(measure) ? (
+                                                <CompoundInput
+                                                    kind={compoundKindOf(measure)}
+                                                    value={typeof value === 'object' ? value : undefined}
+                                                    onChange={draft => handleMeasureChange(measure.id, draft)}
+                                                    t={tCompound}
+                                                    measureName={getMLValue(measure.name, lang)}
+                                                />
+                                            ) : (
                                             <input
                                                 type="number"
                                                 className={styles.measureInput}
-                                                value={value}
+                                                value={typeof value === 'object' ? '' : value}
                                                 min={measure.min}
                                                 max={measure.max}
                                                 placeholder={`${measure.min ?? 0} – ${measure.max ?? 10}`}
                                                 onChange={e => handleMeasureChange(measure.id, e.target.value === '' ? '' : Number(e.target.value))}
                                             />
+                                            )}
                                         </div>
                                     );
                                 })}

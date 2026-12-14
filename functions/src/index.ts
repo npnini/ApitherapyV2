@@ -21,6 +21,7 @@ export { registerUser } from "./users/registerUser.js";
 export { acceptUserTerms, logUserTermsDeclined } from "./users/acceptUserTerms.js";
 export { setUserRole } from "./users/setUserRole.js";
 export { saveUserTermsFile, publishUserTerms } from "./users/userTermsAdmin.js";
+export { getMeasureUsage } from "./measures/getMeasureUsage.js";
 import { PATIENT_ROLES, requireActive } from "./users/access.js";
 import { Storage } from "@google-cloud/storage";
 
@@ -222,8 +223,11 @@ export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone
             name: data.name || {},
             description: data.description || {},
             type: data.type,
-            scale: data.scale || null,
-            categories: data.categories || null,
+            compoundKind: data.compoundKind || null, // compound measures: 'frequency' | 'duration'
+            // Range and direction for the patient page's number field (legacy `scale` map no longer used)
+            min: typeof data.min === "number" ? data.min : null,
+            max: typeof data.max === "number" ? data.max : null,
+            improvementDirection: data.improvementDirection || null,
           });
         }
       }
@@ -315,12 +319,18 @@ export const onFeedbackSessionComplete = onDocumentUpdated("feedback_sessions/{s
     const responses = after.responses || {};
     const sessionMeasures = after.measures || [];
 
-    // Transform map to array of objects as expected by the frontend
-    const readings = sessionMeasures.map((m: { id: string; type: string; categories?: Record<string, unknown>[] }) => {
-      const value = responses[m.id];
+    // Transform map to array of objects as expected by the frontend.
+    // A response is a number (simple measure) or { value, compound } (compound measure: the
+    // 0–10 score computed by the page plus the entered { count, unit }).
+    const readings = sessionMeasures.map((m: { id: string }) => {
+      const response = responses[m.id];
+      if (response && typeof response === "object" && "value" in response) {
+        const { value, compound } = response as { value: unknown; compound?: unknown };
+        return compound ? { measureId: m.id, value, compound } : { measureId: m.id, value };
+      }
       return {
         measureId: m.id,
-        value: value,
+        value: response,
       };
     }).filter((r: { value: unknown }) => r.value !== undefined && r.value !== "");
 

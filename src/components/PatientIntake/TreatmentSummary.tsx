@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { collection, getDocs, doc, getDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, getDoc, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { TreatmentSession } from '../../types/treatmentSession';
 import { StingPoint } from '../../types/apipuncture';
@@ -7,7 +7,9 @@ import { Protocol } from '../../types/protocol';
 import { Measure } from '../../types/measure';
 import { formatPointCode } from '../../utils/pointSide';
 import { getPointLabel } from '../../utils/storageUtils';
-import { T, useT } from '../T';
+import { T, useT, useTranslationContext } from '../T';
+import { CompoundValue, formatCompound, readCompound } from '../../utils/measures/compound';
+import { compoundKindOf, isCompoundMeasure } from '../../utils/measures/measureInput';
 import { Loader, Calendar, FileText, Activity, Syringe, Info } from 'lucide-react';
 import styles from './TreatmentSummary.module.css';
 
@@ -23,10 +25,16 @@ const getMLValue = (value: any, lang: string): string => {
     return '';
 };
 
+/** A value recorded before the treatment: the number, plus the entered answer for compound measures. */
+type PreValue = { value: unknown; compound: CompoundValue | null };
+
 const TreatmentSummary: React.FC<TreatmentSummaryProps> = ({ treatment, language, direction }) => {
+    const { registerString, getTranslation } = useTranslationContext();
+    const translate = useCallback((text: string) => { registerString(text); return getTranslation(text); }, [registerString, getTranslation]);
     const [protocols, setProtocols] = useState<Protocol[]>([]);
     const [points, setPoints] = useState<StingPoint[]>([]);
     const [measures, setMeasures] = useState<Measure[]>([]);
+    const [preValues, setPreValues] = useState<Record<string, PreValue>>({});
     const [isLoading, setIsLoading] = useState(true);
 
     const tNoProtocols = useT('No protocols used.');
@@ -39,10 +47,13 @@ const TreatmentSummary: React.FC<TreatmentSummaryProps> = ({ treatment, language
         setIsLoading(true);
         try {
             // 1. Fetch Basic Config & Data
-            const [measuresSnap, protocolsSnap, pointsSnap] = await Promise.all([
+            const [measuresSnap, protocolsSnap, pointsSnap, readingsSnap] = await Promise.all([
                 getDocs(collection(db, 'cfg_measures')),
                 getDocs(collection(db, 'cfg_protocols')),
                 getDocs(collection(db, 'cfg_acupuncture_points')),
+                // Same query as Treatment History (allowed by the rules); filtered to this treatment below
+                getDocs(query(collection(db, 'measured_values'), where('patientId', '==', treatment.patientId)))
+                    .catch(err => { console.error('TreatmentSummary: failed to load measure values', err); return null; }),
             ]);
 
             const allProtocols = protocolsSnap.docs.map(d => ({ ...d.data(), id: d.id } as Protocol));
@@ -76,6 +87,18 @@ const TreatmentSummary: React.FC<TreatmentSummaryProps> = ({ treatment, language
             });
             setMeasures(allMeasures.filter(m => relevantMeasureIds.has(m.id)));
 
+            // 6. Values recorded before this treatment (event 'pre'); the latest wins if there are several
+            const toMillis = (ts: any): number => (ts?.toMillis ? ts.toMillis() : ts?.seconds ? ts.seconds * 1000 : 0);
+            const preDocs = (readingsSnap?.docs || [])
+                .map(d => d.data())
+                .filter(d => d.treatmentId === treatment.id && d.event === 'pre')
+                .sort((a, b) => toMillis(a.createdTimestamp) - toMillis(b.createdTimestamp));
+            const values: Record<string, PreValue> = {};
+            preDocs.forEach(d => (d.readings || []).forEach((r: any) => {
+                if (r?.measureId) values[r.measureId] = { value: r.value, compound: readCompound(r.compound) };
+            }));
+            setPreValues(values);
+
         } catch (err) {
             console.error('TreatmentSummary: failed to load data', err);
         } finally {
@@ -86,6 +109,14 @@ const TreatmentSummary: React.FC<TreatmentSummaryProps> = ({ treatment, language
     useEffect(() => {
         fetchData();
     }, [fetchData]);
+
+    // Compound measures show the entered answer ("2 times an hour"); no value recorded shows "–"
+    const showPreValue = (m: Measure): string => {
+        const pre = preValues[m.id];
+        if (!pre || pre.value === undefined || pre.value === null || pre.value === '') return '–';
+        if (pre.compound && isCompoundMeasure(m)) return formatCompound(compoundKindOf(m), pre.compound, translate);
+        return String(pre.value);
+    };
 
     const formatDate = (ts: any) => {
         if (!ts) return '';
@@ -145,14 +176,14 @@ const TreatmentSummary: React.FC<TreatmentSummaryProps> = ({ treatment, language
             </div>
 
             <div className={styles.infoBlock}>
-                <span className={styles.infoLabel}><Activity size={14} /> {tMeasures}</span>
+                <span className={styles.infoLabel}><Activity size={14} /> {tMeasures} (<T>before treatment</T>)</span>
                 <div className={styles.measureNamesList}>
                     {measures.length === 0 ? (
                         <p className={styles.emptyText}><T>No measures recorded.</T></p>
                     ) : (
                         measures.map(m => (
                             <span key={m.id} className={styles.measureNameTag}>
-                                {getMLValue(m.name, language)}
+                                {getMLValue(m.name, language)}: <strong>{showPreValue(m)}</strong>
                             </span>
                         ))
                     )}

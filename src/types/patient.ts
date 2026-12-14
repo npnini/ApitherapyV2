@@ -1,4 +1,5 @@
 import { AppointmentPlan } from './appointments';
+import type { CompoundValue } from '../utils/measures/compound';
 
 export interface PatientDocument {
     id: string;
@@ -46,6 +47,8 @@ export interface MeasuredValueReading extends BaseDocument {
     readings: Array<{
         measureId: string;
         value: string | number;
+        /** Compound measures only: the entered count and unit; value is their 0–10 score. */
+        compound?: CompoundValue;
     }>;
     protocolId?: string;
     problemId?: string;

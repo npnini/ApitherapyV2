@@ -13,6 +13,7 @@ import { httpsCallable } from 'firebase/functions';
 import { functions } from '../../firebase';
 import { uploadFile } from '../../services/storageService';
 import styles from './SessionOpening.module.css';
+import type { CompoundValue } from '../../utils/measures/compound';
 
 export interface SessionOpeningData {
     patientReport: string;
@@ -23,7 +24,7 @@ export interface SessionOpeningData {
     treatmentNumber?: number;
     preTreatmentMeasureReadingId?: string;
     usedMeasureIds?: string[];
-    measureReadings?: Array<{ measureId: string; value: string | number }>;
+    measureReadings?: Array<{ measureId: string; value: string | number; compound?: CompoundValue }>;
 }
 
 interface SessionOpeningProps {

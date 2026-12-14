@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import styles from './ScaleMeasuresGraph.module.css';
 
 import {
@@ -10,9 +10,11 @@ import {
     Tooltip,
     ResponsiveContainer
 } from 'recharts';
-import { GroupedReading, getMeasureColor } from '../../services/measureService';
+import { GroupedReading, getMeasureColor, compoundDataKey } from '../../services/measureService';
 import { Measure } from '../../types/measure';
 import { useTranslationContext, useT } from '../T';
+import { formatCompound, readCompound } from '../../utils/measures/compound';
+import { compoundKindOf, isCompoundMeasure } from '../../utils/measures/measureInput';
 
 interface ScaleMeasuresGraphProps {
     data: GroupedReading[];
@@ -21,7 +23,9 @@ interface ScaleMeasuresGraphProps {
 }
 
 const ScaleMeasuresGraph: React.FC<ScaleMeasuresGraphProps> = ({ data, measures, currentLang }) => {
-    const { getTranslation } = useTranslationContext();
+    const { getTranslation, registerString } = useTranslationContext();
+    const translate = useCallback((text: string) => { registerString(text); return getTranslation(text); }, [registerString, getTranslation]);
+    const tScore = useT('score');
     const [activeMeasureId, setActiveMeasureId] = useState<string | null>(null);
     const [hasSetDefault, setHasSetDefault] = useState(false);
 
@@ -167,7 +171,11 @@ const ScaleMeasuresGraph: React.FC<ScaleMeasuresGraphProps> = ({ data, measures,
                             }}
                             formatter={(value: any, name: string | undefined, props: any) => {
                                 const measure = scaleMeasures.find(m => m.id === props.dataKey);
-                                return [value, measure ? getLocalizedName(measure) : (name || '')];
+                                // Compound measures: show the entered answer (e.g. "2 times a week") with the score
+                                const kind = measure && isCompoundMeasure(measure) ? compoundKindOf(measure) : null;
+                                const compound = kind && measure ? readCompound(props.payload?.[compoundDataKey(measure.id)]) : null;
+                                const shown = kind && compound ? `${formatCompound(kind, compound, translate)} (${tScore} ${value})` : value;
+                                return [shown, measure ? getLocalizedName(measure) : (name || '')];
                             }}
                         />
                         {scaleMeasures.map((measure, index) => {

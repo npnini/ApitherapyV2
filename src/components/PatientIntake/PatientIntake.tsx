@@ -39,6 +39,7 @@ import BookNextSession from '../Appointments/BookNextSession';
 import { AppointmentPlan } from '../../types/appointments';
 import { getEffectiveAppointmentPlan, getReminderChannelOptions, validateAppointmentPlan } from '../../utils/appointments/plan';
 import { hasTreatmentToday } from '../../services/appointmentService';
+import { MeasureReading } from '../../utils/measures/measureInput';
 
 // ─── Tab key type ────────────────────────────────────────────────────────────
 type TabKey =
@@ -768,7 +769,7 @@ const PatientIntake: React.FC<PatientIntakeProps> = ({
     };
 
 
-    const handleProtocolSelect = async (protocolIds: string[], problemIds: string[], measureReadings: Array<{ measureId: string; value: string | number }>) => {
+    const handleProtocolSelect = async (protocolIds: string[], problemIds: string[], measureReadings: MeasureReading[]) => {
         if (protocolIds.length === 0) return;
         setIsTransitioning(true);
         setIsLoading(true);
@@ -884,7 +885,7 @@ const PatientIntake: React.FC<PatientIntakeProps> = ({
         setViewState('treatmentExecution');
     };
 
-    const handleTargetedPainSelect = async (protocol: Protocol, measureReadings: { measureId: string; value: string | number }[] = [], problemId?: string) => {
+    const handleTargetedPainSelect = async (protocol: Protocol, measureReadings: MeasureReading[] = [], problemId?: string) => {
         setSelectedAdhocProtocol(protocol);
         setFreeProtocolUsed(true);
 
@@ -1035,7 +1036,8 @@ const PatientIntake: React.FC<PatientIntakeProps> = ({
                         treatmentId: treatmentId,
                         readings: currentData.measureReadings.map((r: any) => ({
                             measureId: r.measureId,
-                            value: r.value
+                            value: r.value,
+                            compound: r.compound, // compound measures only; undefined is stripped on save
                         })),
                         usedMeasureIds: currentData.usedMeasureIds || [],
                         event: 'pre',
@@ -1123,14 +1125,15 @@ const PatientIntake: React.FC<PatientIntakeProps> = ({
 
     const handleResumeTreatment = async (treatment: any) => {
         setIsLoading(true);
-        let measureReadings: Array<{ measureId: string; value: string | number }> = [];
+        let measureReadings: MeasureReading[] = [];
 
         // If treatment already has hydrated measuredValues (from HistoryTab), use them.
         // Otherwise (from Dashboard), fetch them using the ID.
         if (treatment.measuredValues && Array.isArray(treatment.measuredValues)) {
             measureReadings = treatment.measuredValues.map((mv: any) => ({
                 measureId: mv.measureId,
-                value: mv.value
+                value: mv.value,
+                compound: mv.compound,
             }));
         } else if (treatment.preTreatmentMeasureReadingId) {
             try {
@@ -1139,7 +1142,8 @@ const PatientIntake: React.FC<PatientIntakeProps> = ({
                     const data = readingSnap.data();
                     measureReadings = (data.readings || []).map((r: any) => ({
                         measureId: r.measureId,
-                        value: r.value
+                        value: r.value,
+                        compound: r.compound,
                     }));
                 }
             } catch (err) {

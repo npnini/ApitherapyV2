@@ -13,6 +13,9 @@ export interface GroupedReading {
     [key: string]: any; // measureId: value
 }
 
+/** Key in a GroupedReading that holds a compound measure's entered answer ({count, unit}) */
+export const compoundDataKey = (measureId: string): string => `${measureId}__compound`;
+
 export const groupReadingsByDensity = (
     readings: MeasuredValueReading[],
     density: DateDensity,
@@ -81,6 +84,10 @@ export const groupReadingsByDensity = (
 
             // For scale, we take the value. For multiples in same slot, take latest.
             group[r.measureId] = r.value;
+            // Compound measures: keep the entered answer (count + unit) next to the score, for the tooltip
+            const compoundKey = compoundDataKey(r.measureId);
+            if (r.compound) group[compoundKey] = r.compound;
+            else delete group[compoundKey];
         });
     });
 

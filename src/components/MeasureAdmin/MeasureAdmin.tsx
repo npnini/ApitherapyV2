@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { db } from '../../firebase';
-import { isMeasureUsed } from '../../firebase/patient';
+import { getMeasureUsage } from '../../firebase/patient';
 import { getAuth, onAuthStateChanged, User } from 'firebase/auth';
-import { collection, getDocs, updateDoc, deleteDoc, doc, addDoc, getDoc, serverTimestamp } from 'firebase/firestore';
-import { Measure } from '../../types/measure';
+import { collection, getDocs, updateDoc, deleteDoc, doc, addDoc, getDoc, serverTimestamp, deleteField } from 'firebase/firestore';
+import { Measure, MeasureType } from '../../types/measure';
+import { CompoundKind } from '../../utils/measures/compound';
 import { PlusCircle, Edit, Trash2, Save, AlertTriangle, AlertCircle, Loader, FileCheck2, X, Globe, Search, ArrowUp, ArrowDown, Ruler } from 'lucide-react';
 import PageTitle from '../common/PageTitle';
 import styles from '../PointsAdmin.module.css'; // General table styles
@@ -16,6 +17,12 @@ import Tooltip from '../common/Tooltip';
 import { logAction } from '../../services/auditLogService';
 import { changedFieldPaths, changedFieldsDetail } from '../../utils/changedFields';
 import { CSS } from '@dnd-kit/utilities';
+
+type DeleteCheck =
+    | { status: 'checking' }
+    | { status: 'ok' }
+    | { status: 'blocked'; protocolNames: string[]; hasReadings: boolean }
+    | { status: 'error' };
 
 const MeasureAdmin: React.FC = () => {
     const { language: currentLang, getTranslation, registerString } = useTranslationContext();
@@ -32,6 +39,7 @@ const MeasureAdmin: React.FC = () => {
     const [searchTerm, setSearchTerm] = useState('');
     const [appConfig, setAppConfig] = useState<{ defaultLanguage: string; supportedLanguages: string[] }>({ defaultLanguage: 'en', supportedLanguages: ['en'] });
     const [isMeasureInUse, setIsMeasureInUse] = useState(false);
+    const [deleteCheck, setDeleteCheck] = useState<DeleteCheck>({ status: 'checking' });
     // Row tooltips: hooks are called here once, not inside the table loop (their number would change with the rows)
     const tViewDocument = useT('View Document');
     const tEditMeasure = useT('Edit Measure');
@@ -169,7 +177,10 @@ const MeasureAdmin: React.FC = () => {
         const measureToEdit = { ...measure, documentUrl: docUrls };
 
         setIsLoading(true); // Re-use loader for use check
-        const inUse = await isMeasureUsed(measure.id);
+        // Type and kind lock: if the check fails, keep them locked rather than risk changing a used measure
+        const inUse = await getMeasureUsage(measure.id)
+            .then(u => u.hasReadings)
+            .catch(err => { console.error('Failed to check whether the measure has readings:', err); return true; });
         setIsMeasureInUse(inUse);
         setIsLoading(false);
 
@@ -185,6 +196,7 @@ const MeasureAdmin: React.FC = () => {
             id: '',
             name: {},
             description: {},
+            type: 'simple',
             min: 0,
             max: 10,
             improvementDirection: 'UP',
@@ -219,6 +231,11 @@ const MeasureAdmin: React.FC = () => {
                 setFormError(`${getTranslation('Measure name')} '${displayName}' ${getTranslation('already exists')}`);
                 return false;
             }
+        }
+
+        if (measure.type === 'compound' && !measure.compoundKind) {
+            setFormError(getTranslation('Choose whether the compound measure records frequency or duration'));
+            return false;
         }
 
         if (measure.min === undefined || measure.max === undefined) {
@@ -257,17 +274,25 @@ const MeasureAdmin: React.FC = () => {
                 }
             }
 
+            // Compound measures (frequency / duration) always use a fixed 0-10 score where lower is better
+            const isCompound = measureToSave.type === 'compound';
             const dataToSave: any = {
                 name: measureToSave.name,
                 description: measureToSave.description,
-                min: Number(measureToSave.min),
-                max: Number(measureToSave.max),
-                improvementDirection: measureToSave.improvementDirection,
+                type: isCompound ? 'compound' : 'simple',
+                min: isCompound ? 0 : Number(measureToSave.min),
+                max: isCompound ? 10 : Number(measureToSave.max),
+                improvementDirection: isCompound ? 'DOWN' : measureToSave.improvementDirection,
                 documentUrl: Object.keys(newUrls).length > 0 ? newUrls : null,
                 status: measureToSave.status || 'active',
                 reference_count: measureToSave.reference_count || 0,
                 updatedAt: serverTimestamp(),
             };
+            if (isCompound) {
+                dataToSave.compoundKind = measureToSave.compoundKind;
+            } else if (!isNewMeasure && originalMeasure?.compoundKind) {
+                dataToSave.compoundKind = deleteField();
+            }
 
             if (isNewMeasure) {
                 dataToSave.createdAt = serverTimestamp();
@@ -304,10 +329,46 @@ const MeasureAdmin: React.FC = () => {
         }
     };
 
+    const nameIn = (name: string | Record<string, string> | undefined): string => {
+        if (!name) return '';
+        if (typeof name === 'string') return name;
+        return name[currentLang] || name['en'] || name['he'] || Object.values(name).find(v => v) || '';
+    };
+
+    // Live in-use check (the stored reference_count is not kept up to date for measures, so it is not
+    // used). Returns true only when the measure may be deleted; a failed check never allows the delete.
+    const runDeleteCheck = async (measure: Measure): Promise<boolean> => {
+        try {
+            const { protocols, hasReadings } = await getMeasureUsage(measure.id);
+            if (protocols.length > 0 || hasReadings) {
+                const protocolNames = protocols.map(p => nameIn(p.name ?? undefined) || p.id);
+                setDeleteCheck({ status: 'blocked', protocolNames, hasReadings });
+                return false;
+            }
+            setDeleteCheck({ status: 'ok' });
+            return true;
+        } catch (err) {
+            console.error('Failed to check whether the measure is in use:', err);
+            setDeleteCheck({ status: 'error' });
+            return false;
+        }
+    };
+
+    const handleRequestDelete = (measure: Measure) => {
+        setDeleteCheck({ status: 'checking' });
+        setDeletingMeasure(measure);
+        runDeleteCheck(measure);
+    };
+
     const confirmDelete = async () => {
         if (!deletingMeasure) return;
 
         setIsSubmitting(true);
+        // Check again right before deleting: a protocol or a reading may have been added meanwhile
+        if (!(await runDeleteCheck(deletingMeasure))) {
+            setIsSubmitting(false);
+            return;
+        }
         try {
             if (deletingMeasure.documentUrl) {
                 const urlsToDelete = typeof deletingMeasure.documentUrl === 'object' ? Object.values(deletingMeasure.documentUrl) : [deletingMeasure.documentUrl];
@@ -447,16 +508,43 @@ const MeasureAdmin: React.FC = () => {
                             </div>
                             <div>
                                 <h2 className={styles.modalTitle}><T>Delete Measure</T></h2>
-                                <p className={styles.modalText}>
-                                    <T>Are you sure you want to delete the measure</T> '{deletingMeasure.name[currentLang] || deletingMeasure.name['en'] || ''}'?
-                                </p>
+                                {deleteCheck.status === 'checking' && (
+                                    <p className={styles.modalText}><T>Checking whether the measure is in use...</T></p>
+                                )}
+                                {deleteCheck.status === 'ok' && (
+                                    <p className={styles.modalText}>
+                                        <T>Are you sure you want to delete the measure</T> '{nameIn(deletingMeasure.name)}'?
+                                    </p>
+                                )}
+                                {deleteCheck.status === 'error' && (
+                                    <p className={styles.modalText}><T>Could not check whether the measure is in use, so it was not deleted. Please try again.</T></p>
+                                )}
+                                {deleteCheck.status === 'blocked' && (
+                                    <div className={styles.modalText}>
+                                        <p><T>This measure cannot be deleted</T>: '{nameIn(deletingMeasure.name)}'</p>
+                                        {deleteCheck.protocolNames.length > 0 && (
+                                            <p><T>It is used by these protocols (remove it from them first)</T>: {deleteCheck.protocolNames.join(', ')}</p>
+                                        )}
+                                        {deleteCheck.hasReadings && (
+                                            <p><T>It already has recorded values for patients. To stop using it, set its status to Inactive.</T></p>
+                                        )}
+                                    </div>
+                                )}
                             </div>
                         </div>
                         <div className={styles.modalActions}>
-                            <button onClick={() => setDeletingMeasure(null)} disabled={isSubmitting} className={styles.cancelButton}><T>Cancel</T></button>
-                            <button onClick={confirmDelete} disabled={isSubmitting} className={styles.confirmDeleteButton}>
-                                {isSubmitting ? <T>Deleting...</T> : <T>Confirm Delete</T>}
-                            </button>
+                            {deleteCheck.status === 'ok' ? (
+                                <>
+                                    <button onClick={() => setDeletingMeasure(null)} disabled={isSubmitting} className={styles.cancelButton}><T>Cancel</T></button>
+                                    <button onClick={confirmDelete} disabled={isSubmitting} className={styles.confirmDeleteButton}>
+                                        {isSubmitting ? <T>Deleting...</T> : <T>Confirm Delete</T>}
+                                    </button>
+                                </>
+                            ) : (
+                                <button onClick={() => setDeletingMeasure(null)} disabled={isSubmitting} className={styles.cancelButton}>
+                                    {deleteCheck.status === 'checking' ? <T>Cancel</T> : <T>Close</T>}
+                                </button>
+                            )}
                         </div>
                     </div>
                 </div>
@@ -494,7 +582,11 @@ const MeasureAdmin: React.FC = () => {
                                                 <T>{measure.improvementDirection === 'UP' ? 'Up' : 'Down'}</T>
                                             </div>
                                         </td>
-                                        <td className={styles.cell}>{measure.min} - {measure.max}</td>
+                                        <td className={styles.cell}>
+                                            {measure.type === 'compound'
+                                                ? <T>{measure.compoundKind === 'duration' ? 'Duration (time unit)' : 'Frequency (times per time unit)'}</T>
+                                                : <>{measure.min} - {measure.max}</>}
+                                        </td>
                                         <td className={`${styles.cell} ${styles.descriptionCell}`} title={measure.description[currentLang] || measure.description['en'] || ''}>{measure.description[currentLang] || measure.description['en'] || ''}</td>
                                         <td className={styles.cell}>
                                             <span className={`${formStyles.statusBadge} ${measure.status === 'active' ? formStyles.badgeActive : formStyles.badgeInactive}`}>
@@ -515,17 +607,10 @@ const MeasureAdmin: React.FC = () => {
                                                 <Tooltip text={tEditMeasure}>
                                                     <button onClick={() => handleStartEditing(measure)} className={styles.actionButton}><Edit size={18} /></button>
                                                 </Tooltip>
-                                                {measure.reference_count > 0 ? (
-                                                    <Tooltip text={getTranslation('Cannot delete: measure is referenced in protocols or problems')}>
-                                                        <button className={`${styles.actionButton} ${formStyles.deleteButtonDisabled}`} disabled>
-                                                            <Trash2 size={18} />
-                                                        </button>
-                                                    </Tooltip>
-                                                ) : (
-                                                    <Tooltip text={tDeleteMeasure}>
-                                                        <button onClick={() => setDeletingMeasure(measure)} className={`${styles.actionButton} ${styles.deleteButton}`}><Trash2 size={18} /></button>
-                                                    </Tooltip>
-                                                )}
+                                                {/* Whether it may be deleted is checked live when clicked (see runDeleteCheck) */}
+                                                <Tooltip text={tDeleteMeasure}>
+                                                    <button onClick={() => handleRequestDelete(measure)} className={`${styles.actionButton} ${styles.deleteButton}`}><Trash2 size={18} /></button>
+                                                </Tooltip>
                                             </div>
                                         </td>
                                     </tr>
@@ -609,6 +694,26 @@ const EditMeasureForm: React.FC<EditMeasureFormProps> = ({ measure, measures, on
         onUpdate(updatedMeasure);
     };
 
+    // Type and kind can't change once the measure has recorded values (old readings would lose their meaning)
+    const measureType: MeasureType = formData.type === 'compound' ? 'compound' : 'simple';
+    const typeLocked = isUsed && !!formData.id;
+
+    const handleTypeChange = (newType: MeasureType) => {
+        if (typeLocked || newType === measureType) return;
+        const updatedMeasure: Measure = newType === 'compound'
+            ? { ...formData, type: 'compound', min: 0, max: 10, improvementDirection: 'DOWN' }
+            : { ...formData, type: 'simple', compoundKind: undefined };
+        setFormData(updatedMeasure);
+        onUpdate(updatedMeasure);
+    };
+
+    const handleKindChange = (kind: CompoundKind) => {
+        if (typeLocked) return;
+        const updatedMeasure: Measure = { ...formData, compoundKind: kind };
+        setFormData(updatedMeasure);
+        onUpdate(updatedMeasure);
+    };
+
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
 
@@ -619,6 +724,10 @@ const EditMeasureForm: React.FC<EditMeasureFormProps> = ({ measure, measures, on
         const descriptionValues = Object.values(formData.description || {}).map(v => v.trim()).filter(Boolean);
         if (descriptionValues.length === 0) {
             setLocalError(getTranslation('Measure description is required')); return;
+        }
+        if (formData.type === 'compound' && !formData.compoundKind) {
+            setLocalError(getTranslation('Choose whether the compound measure records frequency or duration'));
+            return;
         }
         if (formData.min === undefined || formData.max === undefined) {
             setLocalError(getTranslation('Minimum and maximum values are required'));
@@ -735,6 +844,70 @@ const EditMeasureForm: React.FC<EditMeasureFormProps> = ({ measure, measures, on
 
                         <div className={formStyles.directionRangeContainer}>
                             <div className={formStyles.directionSection}>
+                                <label className={formStyles.label}><T>Measure Type</T> <span className={formStyles.requiredAsterisk}>*</span></label>
+                                <div className={formStyles.radioGroup}>
+                                    {(['simple', 'compound'] as MeasureType[]).map(option => (
+                                        <label
+                                            key={option}
+                                            className={`${formStyles.radioLabel} ${measureType === option ? formStyles.radioLabelActive : ''} ${typeLocked ? formStyles.radioLabelDisabled : ''}`}
+                                        >
+                                            <input
+                                                type="radio"
+                                                name="measureType"
+                                                value={option}
+                                                checked={measureType === option}
+                                                disabled={typeLocked}
+                                                onChange={() => handleTypeChange(option)}
+                                                className={formStyles.radioInput}
+                                            />
+                                            {option === 'simple'
+                                                ? <T>Simple (a number on a scale)</T>
+                                                : <T>Compound (a count with a time unit)</T>}
+                                        </label>
+                                    ))}
+                                </div>
+                                {typeLocked && (
+                                    <p className={formStyles.fieldNote}><T>Cannot be changed: this measure already has recorded values.</T></p>
+                                )}
+                            </div>
+
+                            {measureType === 'compound' ? (
+                            <div className={formStyles.directionSection}>
+                                <label className={formStyles.label}><T>What the compound measure records</T> <span className={formStyles.requiredAsterisk}>*</span></label>
+                                <div className={formStyles.radioGroup}>
+                                    {(['frequency', 'duration'] as CompoundKind[]).map(kind => (
+                                        <label
+                                            key={kind}
+                                            className={`${formStyles.radioLabel} ${formData.compoundKind === kind ? formStyles.radioLabelActive : ''} ${typeLocked ? formStyles.radioLabelDisabled : ''}`}
+                                        >
+                                            <input
+                                                type="radio"
+                                                name="compoundKind"
+                                                value={kind}
+                                                checked={formData.compoundKind === kind}
+                                                disabled={typeLocked}
+                                                onChange={() => handleKindChange(kind)}
+                                                className={formStyles.radioInput}
+                                            />
+                                            {kind === 'frequency'
+                                                ? <T>Frequency (how many times per time unit)</T>
+                                                : <T>Duration (how long it lasts)</T>}
+                                        </label>
+                                    ))}
+                                </div>
+                                {formData.compoundKind === 'frequency' && (
+                                    <div className={formStyles.compoundExplanation}>
+                                        <T>Recorded as how many times it happens per second, minute, hour, day, week, month or year. Range: from 1 time a year up to 59 times a second. Fewer times means improvement.</T>
+                                    </div>
+                                )}
+                                {formData.compoundKind === 'duration' && (
+                                    <div className={formStyles.compoundExplanation}>
+                                        <T>Recorded as how long it lasts, in seconds, minutes, hours, days, weeks, months or years. Range: from 1 second up to 1 year. Shorter means improvement.</T>
+                                    </div>
+                                )}
+                            </div>
+                            ) : (<>
+                            <div className={formStyles.directionSection}>
                                 <label className={formStyles.label}><T>Improvement Direction</T> <span className={formStyles.requiredAsterisk}>*</span></label>
                                 <div className={formStyles.radioGroup}>
                                     <label className={`${formStyles.radioLabel} ${formData.improvementDirection === 'UP' ? formStyles.radioLabelActive : ''}`}>
@@ -789,6 +962,7 @@ const EditMeasureForm: React.FC<EditMeasureFormProps> = ({ measure, measures, on
                                     </div>
                                 </div>
                             </div>
+                            </>)}
                         </div>
 
                         <div>

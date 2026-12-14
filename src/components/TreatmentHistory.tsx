@@ -14,6 +14,11 @@ import PointsModelViewer from './PointsModelViewer';
 import TreatmentExportModal from './TreatmentExport/TreatmentExportModal';
 import styles from './TreatmentHistory.module.css';
 import LoadingState from './common/LoadingState';
+import { CompoundKind, CompoundValue, formatCompound, readCompound } from '../utils/measures/compound';
+import { isCompoundMeasure, compoundKindOf } from '../utils/measures/measureInput';
+
+/** A measure value as shown in the history; compound measures also carry the entered answer. */
+type ShownMeasureValue = { value: string | number; compound?: CompoundValue; compoundKind?: CompoundKind };
 
 const getMLValue = (value: any, lang: string): string => {
     if (typeof value === 'string') return value;
@@ -92,8 +97,8 @@ interface StoredTreatmentDoc {
 /** Hydrated form — adds resolved point objects and fetched measure readings */
 interface HydratedTreatment extends StoredTreatmentDoc {
     resolvedStungPoints: StingPoint[];
-    measuredValues?: Array<{ measureId: string; label: string; value: string | number }>;
-    feedbackMeasuredValues?: Array<{ label: string; value: string | number }>;
+    measuredValues?: Array<{ measureId: string; label: string } & ShownMeasureValue>;
+    feedbackMeasuredValues?: Array<{ label: string } & ShownMeasureValue>;
 }
 
 interface TreatmentHistoryProps {
@@ -111,7 +116,11 @@ interface TreatmentHistoryProps {
 }
 
 const TreatmentHistory: React.FC<TreatmentHistoryProps> = ({ patient, onBack, isTab, onResumeTreatment, onAddFeedback, readOnly = false, defaultViewMode = 'tabular', refreshKey }) => {
-    const { language } = useTranslationContext();
+    const { language, registerString, getTranslation } = useTranslationContext();
+    const translate = useCallback((text: string) => { registerString(text); return getTranslation(text); }, [registerString, getTranslation]);
+    // Compound measures show the entered answer (e.g. "2 times a week"); simple measures show the number
+    const showMeasureValue = (mv: ShownMeasureValue): string | number =>
+        mv.compound && mv.compoundKind ? formatCompound(mv.compoundKind, mv.compound, translate) : mv.value;
     const tNotAvailable = useT('Not available');
     const tInvalidDate = useT('Invalid date');
     const tNotProvided = useT('Not provided');
@@ -184,10 +193,18 @@ const TreatmentHistory: React.FC<TreatmentHistoryProps> = ({ patient, onBack, is
             setFreeProtoId(adhocProto?.id || null);
 
             const measuresMap = new Map<string, string | Record<string, string>>();
+            const compoundKindMap = new Map<string, CompoundKind>(); // measureId -> kind, compound measures only
             measuresSnapshot.docs.forEach(d => {
                 const data = d.data();
                 measuresMap.set(d.id, data.name);
+                const m = { id: d.id, type: data.type, compoundKind: data.compoundKind };
+                if (isCompoundMeasure(m)) compoundKindMap.set(d.id, compoundKindOf(m));
             });
+            const compoundPart = (r: any): Pick<ShownMeasureValue, 'compound' | 'compoundKind'> => {
+                const compound = readCompound(r.compound);
+                const compoundKind = compoundKindMap.get(r.measureId);
+                return compound && compoundKind ? { compound, compoundKind } : {};
+            };
 
             const protocolsMeasureMap = new Map<string, string[]>(); // protocolId -> measureIds
             protocolsSnapshot.docs.forEach(d => {
@@ -246,27 +263,29 @@ const TreatmentHistory: React.FC<TreatmentHistoryProps> = ({ patient, onBack, is
                 
                 // Aggregate pre-treatment measures
                 const preReadings = treatmentReadings.filter(r => r.event === 'pre');
-                let measuredValues: Array<{ measureId: string; label: string; value: string | number }> = [];
+                let measuredValues: Array<{ measureId: string; label: string } & ShownMeasureValue> = [];
                 
                 preReadings.forEach(docData => {
                     (docData.readings || []).forEach((r: any) => {
                         measuredValues.push({
                             measureId: r.measureId,
                             label: getMLValue(measuresMap.get(r.measureId), language),
-                            value: r.value
+                            value: r.value,
+                            ...compoundPart(r)
                         });
                     });
                 });
 
                 // Aggregate feedback (post) measures
                 const postReadings = treatmentReadings.filter(r => r.event === 'post' || r.event === 'feedback');
-                let feedbackMeasuredValues: Array<{ label: string; value: string | number }> = [];
+                let feedbackMeasuredValues: Array<{ label: string } & ShownMeasureValue> = [];
                 
                 postReadings.forEach(docData => {
                     (docData.readings || []).forEach((r: any) => {
                         feedbackMeasuredValues.push({
                             label: getMLValue(measuresMap.get(r.measureId), language),
-                            value: r.value
+                            value: r.value,
+                            ...compoundPart(r)
                         });
                     });
                 });
@@ -545,7 +564,7 @@ const TreatmentHistory: React.FC<TreatmentHistoryProps> = ({ patient, onBack, is
                                         </td>
                                         {patientMeasureNames.map(m => {
                                             const mvs = t.measuredValues?.filter(mv => mv.measureId === m.id);
-                                            const displayValue = mvs && mvs.length > 0 ? mvs.map(mv => mv.value).join(', ') : '-';
+                                            const displayValue = mvs && mvs.length > 0 ? mvs.map(mv => showMeasureValue(mv)).join(', ') : '-';
                                             return <td key={m.id} className={styles.measureCell}>{displayValue}</td>;
                                         })}
                                         <td className={styles.multiIdCell} title={(t.problemIds || (t.problemId ? [t.problemId] : [])).map(id => getMLValue(problemsNamesMap.get(id), language)).join(', ') || undefined}>
@@ -661,7 +680,7 @@ const TreatmentHistory: React.FC<TreatmentHistoryProps> = ({ patient, onBack, is
                                                     {treatment.measuredValues.map((mv, idx) => (
                                                         <div key={idx} className={styles.kpiItem}>
                                                             <span className={styles.kpiLabel}>{mv.label}:</span>
-                                                            <span className={styles.kpiValue}>{renderSafe(mv.value)}</span>
+                                                            <span className={styles.kpiValue}>{renderSafe(showMeasureValue(mv))}</span>
                                                         </div>
                                                     ))}
                                                 </div>
@@ -798,7 +817,7 @@ const TreatmentHistory: React.FC<TreatmentHistoryProps> = ({ patient, onBack, is
                                                             {treatment.feedbackMeasuredValues.map((mv, idx) => (
                                                                 <div key={idx} className={styles.kpiItem}>
                                                                     <span className={styles.kpiLabel}>{mv.label}:</span>
-                                                                    <span className={styles.kpiValue}>{renderSafe(mv.value)}</span>
+                                                                    <span className={styles.kpiValue}>{renderSafe(showMeasureValue(mv))}</span>
                                                                 </div>
                                                             ))}
                                                         </div>

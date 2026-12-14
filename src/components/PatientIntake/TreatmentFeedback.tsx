@@ -11,6 +11,11 @@ import { T, useT, useTranslationContext } from '../T';
 import { Loader, CheckCircle, AlertTriangle, Activity, Info, ChevronDown, ChevronUp } from 'lucide-react';
 import styles from './TreatmentFeedback.module.css';
 import TreatmentSummary from './TreatmentSummary';
+import CompoundInput from '../shared/CompoundInput';
+import {
+    MeasureInputValue, MeasureReading,
+    compoundKindOf, isCompoundMeasure, isMeasureInputComplete, toMeasureReading,
+} from '../../utils/measures/measureInput';
 
 interface TreatmentFeedbackProps {
     patient: JoinedPatientData;
@@ -26,7 +31,9 @@ const getMLValue = (value: any, lang: string): string => {
 };
 
 const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatment, onComplete, onBack }) => {
-    const { language, direction } = useTranslationContext();
+    const { language, direction, registerString, getTranslation } = useTranslationContext();
+    // Translator for the compound-measure input's fixed strings (registers each like <T> does)
+    const translate = useCallback((text: string) => { registerString(text); return getTranslation(text); }, [registerString, getTranslation]);
 
     const [allMeasures, setAllMeasures] = useState<Measure[]>([]);
     const [allProtocols, setAllProtocols] = useState<Protocol[]>([]);
@@ -36,7 +43,7 @@ const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatmen
 
     // Form state
     const [feedbackText, setFeedbackText] = useState('');
-    const [measureValues, setMeasureValues] = useState<Record<string, string | number>>({});
+    const [measureValues, setMeasureValues] = useState<Record<string, MeasureInputValue>>({});
     const [expandedProtocols, setExpandedProtocols] = useState<Record<string, boolean>>({});
 
     const tTreatmentSummary = useT('Treatment Summary');
@@ -103,7 +110,7 @@ const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatmen
         setExpandedProtocols(initial);
     }, [activeProtocols]);
 
-    const handleMeasureChange = (measureId: string, value: string | number) => {
+    const handleMeasureChange = (measureId: string, value: MeasureInputValue) => {
         setMeasureValues(prev => ({ ...prev, [measureId]: value }));
         setSaveStatus(null);
     };
@@ -111,7 +118,7 @@ const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatmen
     const isProtocolCompleted = useCallback((protocolId: string) => {
         const measures = protocolMeasuresMap[protocolId] || [];
         if (measures.length === 0) return true;
-        return measures.every(m => measureValues[m.id] !== undefined && measureValues[m.id] !== '');
+        return measures.every(m => isMeasureInputComplete(m, measureValues[m.id]));
     }, [protocolMeasuresMap, measureValues]);
 
     const firstMissingProtocolName = useMemo(() => {
@@ -142,10 +149,9 @@ const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatmen
         setSaveStatus(null);
 
         try {
-            const readings = uniqueMeasures.map(m => ({
-                measureId: m.id,
-                value: measureValues[m.id],
-            }));
+            const readings = uniqueMeasures
+                .map(m => toMeasureReading(m, measureValues[m.id]))
+                .filter((r): r is MeasureReading => r !== null);
 
             const readingId = await addMeasuredValueReading(patient.id, {
                 treatmentId: treatment.id,
@@ -244,15 +250,25 @@ const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatmen
                                                                     <span className={styles.measureName}>{getMLValue(measure.name, language)}</span>
                                                                     <span className={styles.measureDesc}>{getMLValue(measure.description, language)}</span>
                                                                 </div>
+                                                                {isCompoundMeasure(measure) ? (
+                                                                    <CompoundInput
+                                                                        kind={compoundKindOf(measure)}
+                                                                        value={typeof value === 'object' ? value : undefined}
+                                                                        onChange={draft => handleMeasureChange(measure.id, draft)}
+                                                                        t={translate}
+                                                                        measureName={getMLValue(measure.name, language)}
+                                                                    />
+                                                                ) : (
                                                                 <input
                                                                     type="number"
                                                                     className={styles.measureInput}
-                                                                    value={value}
+                                                                    value={typeof value === 'object' ? '' : value}
                                                                     min={measure.min}
                                                                     max={measure.max}
                                                                     placeholder={`${measure.min ?? 0} – ${measure.max ?? 10}`}
                                                                     onChange={e => handleMeasureChange(measure.id, e.target.value === '' ? '' : Number(e.target.value))}
                                                                 />
+                                                                )}
                                                             </div>
                                                         );
                                                     })}

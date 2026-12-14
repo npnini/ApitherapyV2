@@ -1,10 +1,21 @@
 import React from 'react';
-import { T } from '../T';
+import { T, useTranslationContext } from '../T';
+import { CompoundKind, CompoundValue, formatCompound } from '../../utils/measures/compound';
 import { formatDate, toDateValue, toHHmm } from '../../utils/appointments/time';
 import { getPointLabel } from '../../utils/storageUtils';
 import styles from './TreatmentExport.module.css';
 
 type MLText = string | Record<string, string> | undefined;
+
+/** A measure value in the report; compound measures also carry the entered answer (see TreatmentHistory). */
+type ReportMeasureValue = { label: string; value: string | number; compound?: CompoundValue; compoundKind?: CompoundKind };
+
+/** Compound measures show the entered answer (e.g. "2 times a week"); simple measures show the number. */
+const MeasureValueText: React.FC<{ mv: ReportMeasureValue }> = ({ mv }) => {
+    const { registerString, getTranslation } = useTranslationContext();
+    if (!mv.compound || !mv.compoundKind) return <>{String(mv.value)}</>;
+    return <>{formatCompound(mv.compoundKind, mv.compound, (text) => { registerString(text); return getTranslation(text); })}</>;
+};
 
 interface Vitals {
     systolic?: number | string;
@@ -31,8 +42,8 @@ export interface ExportTreatment {
     patientFeedback?: string;
     treatmentNumber?: number;
     resolvedStungPoints: Array<{ id: string; code: string; label?: string | Record<string, string> }>;
-    measuredValues?: Array<{ label: string; value: string | number }>;
-    feedbackMeasuredValues?: Array<{ label: string; value: string | number }>;
+    measuredValues?: ReportMeasureValue[];
+    feedbackMeasuredValues?: ReportMeasureValue[];
 }
 
 export interface ExportPatientFields {
@@ -137,7 +148,7 @@ const TreatmentExportReport: React.FC<Props> = ({
                                 <h4 className={styles.label}><T>Initial Measures (KPIs)</T></h4>
                                 <p className={styles.text}>
                                     {t.measuredValues.map((mv, i) => (
-                                        <span key={i} className={styles.pair}>{mv.label}: {String(mv.value)}</span>
+                                        <span key={i} className={styles.pair}>{mv.label}: <MeasureValueText mv={mv} /></span>
                                     ))}
                                 </p>
                             </div>
@@ -203,7 +214,7 @@ const TreatmentExportReport: React.FC<Props> = ({
                                         <h4 className={styles.label}><T>Feedback Measures</T></h4>
                                         <p className={styles.text}>
                                             {t.feedbackMeasuredValues.map((mv, i) => (
-                                                <span key={i} className={styles.pair}>{mv.label}: {String(mv.value)}</span>
+                                                <span key={i} className={styles.pair}>{mv.label}: <MeasureValueText mv={mv} /></span>
                                             ))}
                                         </p>
                                     </div>

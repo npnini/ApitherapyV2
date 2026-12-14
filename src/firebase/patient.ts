@@ -256,25 +256,29 @@ export const hasMeasuredValueReadings = async (patientId: string): Promise<boole
     const snapshot = await getDocs(q);
     return !snapshot.empty;
 };
+/** Where a measure is in use: protocols that list it, and whether any patient has readings of it. */
+export interface MeasureUsage {
+    protocols: Array<{ id: string; name: string | Record<string, string> | null }>;
+    hasReadings: boolean;
+}
+
 /**
- * Checks globally if a measure has been used in any measured_values document.
- * Uses the 'usedMeasureIds' array field.
+ * Where a measure is in use (admin only). Runs in the getMeasureUsage Cloud Function, because readings
+ * span all patients and an admin can't query them under the Firestore rules. Throws on failure, so
+ * callers can refuse the action instead of assuming "not used".
  */
-export const isMeasureUsed = async (measureId: string): Promise<boolean> => {
-    try {
-        const colRef = collection(db, 'measured_values');
-        const q = query(
-            colRef,
-            where('usedMeasureIds', 'array-contains', measureId),
-            limit(1)
-        );
-        const snapshot = await getDocs(q);
-        return !snapshot.empty;
-    } catch (error) {
-        console.warn("Failed to check if measure is used (possibly due to restricted permissions):", error);
-        return false;
-    }
+export const getMeasureUsage = async (measureId: string): Promise<MeasureUsage> => {
+    const callable = httpsCallable<{ measureId: string }, MeasureUsage>(functions, 'getMeasureUsage');
+    const result = await callable({ measureId });
+    return result.data;
 };
+
+/**
+ * Whether any patient has a recorded reading of the measure (admin only; see getMeasureUsage).
+ * Throws on failure.
+ */
+export const isMeasureUsed = async (measureId: string): Promise<boolean> =>
+    (await getMeasureUsage(measureId)).hasReadings;
 
 export const requestMissingProblem = async (problemName: string, patientId: string) => {
     const callable = httpsCallable(functions, 'sendMissingProblemEmail');
