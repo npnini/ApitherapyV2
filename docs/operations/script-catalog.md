@@ -56,7 +56,9 @@
 |---|---|
 | `check-status.js` | `scripts/diagnostics/check-status.js` |
 | `check-unmigrated.js` | `scripts/diagnostics/check-unmigrated.js` |
+| `compare-staging-prod.js` | `scripts/diagnostics/compare-staging-prod.js` (added 2026-12-14): read-only comparison of `cfg_acupuncture_points`, `cfg_problems`, `cfg_protocols`, `cfg_measures` between staging and prod, matched by document ID. Counts items in prod, in staging, in both and in only one of them, and, for items in both, per multilingual field: Hebrew same/different, English same/different, English in prod but empty in staging. `--collection=...` limits the entities; `--list` prints the items behind each count. Needs `service-account.json` and `service-account-prod.json`. |
 | `compute_document_sizes.cjs` | `scripts/diagnostics/compute_document_sizes.cjs` |
+| `entity-documents-inventory.js` | `scripts/diagnostics/entity-documents-inventory.js` (added 2026-12-14): read-only inventory of the PDFs attached through `documentUrl` for points, problems and measures (`--collection=...`, which also accepts `protocols`). Lists items with a Hebrew document but no English one, counts per language the items without a document, and lists items still using the old single-string `documentUrl`. `--project=dev\|staging\|prod`. |
 | `inspect-points.js` | `scripts/diagnostics/inspect-points.js` |
 | `inspect_data_structure.cjs` | `scripts/diagnostics/inspect_data_structure.cjs` |
 | `list-storage.cjs` | `scripts/diagnostics/list-storage.cjs` |
