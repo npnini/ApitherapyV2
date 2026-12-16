@@ -12,7 +12,7 @@ import ConfirmationModal from './ConfirmationModal';
 import CompoundInput from './shared/CompoundInput';
 import {
     CompoundDraft, MeasureInputValue, MeasureReading,
-    compoundKindOf, isCompoundMeasure, isMeasureInputComplete, toMeasureReading,
+    compoundKindOf, isCompoundMeasure, isMeasureInputAcceptable, requiredMeasureIdsOf, toMeasureReading,
 } from '../utils/measures/measureInput';
 
 /** What the caretaker entered on this page; kept by the parent so it survives going to the next page and back. */
@@ -74,6 +74,7 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
     const tProblemPrompt = useT('Please describe the problem you need to treat:');
     const tSelectedMeasures = useT('Selected protocol measures');
     const tEnterMeasuresBeforeTreatment = useT('Enter measures values before treatment');
+    const tOptionalMeasure = useT('(optional)');
     const tAdhocSelection = useT('Ad-hoc / Targeted Pain');
     const tStartTreatment = useT('Start Treatment');
 
@@ -213,13 +214,20 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
         return allProtos.filter(p => selectedProtocolIds.has(p.id));
     }, [selectedProtocolIds, adhocProtocols, problemRows]);
 
+    // Keep the order defined in each protocol's measure list (first occurrence wins across protocols)
     const activeMeasures = useMemo(() => {
         const measureIds = new Set<string>();
         selectedProtocols.forEach(p => {
             if (p.measureIds) p.measureIds.forEach(id => measureIds.add(id));
         });
-        return allMeasures.filter(m => measureIds.has(m.id));
+        const byId = new Map(allMeasures.map(m => [m.id, m]));
+        return Array.from(measureIds)
+            .map(id => byId.get(id))
+            .filter((m): m is Measure => m !== undefined);
     }, [selectedProtocols, allMeasures]);
+
+    // Required unless every selected protocol that has the measure marks it as optional
+    const requiredMeasureIds = useMemo(() => requiredMeasureIdsOf(selectedProtocols), [selectedProtocols]);
 
     const handleMeasureChange = (measureId: string, val: MeasureInputValue) => {
         setMeasureValues(prev => ({ ...prev, [measureId]: val }));
@@ -260,7 +268,7 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
         }
     };
 
-    const isStartEnabled = !isSubmitting && selectedProtocolIds.size > 0 && activeMeasures.every(m => isMeasureInputComplete(m, measureValues[m.id]));
+    const isStartEnabled = !isSubmitting && selectedProtocolIds.size > 0 && activeMeasures.every(m => isMeasureInputAcceptable(m, measureValues[m.id], requiredMeasureIds.has(m.id)));
 
     if (isLoading) {
         return (
@@ -288,6 +296,8 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
             <div className={styles.formContainer}>
                 {!isSensitivityRequired && (
                     <>
+                        {/* 1+2. Problems table and Ad-hoc card: side by side on wide screens */}
+                        <div className={styles.protocolsRow}>
                         {/* 1. Active Problems Table */}
                         <div className={styles.tableSection}>
                             <h3 className={styles.sectionTitle}>{tProtocols}</h3>
@@ -375,6 +385,7 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
                                 </div>
                             )}
                         </div>
+                        </div>
                     </>
                 )}
 
@@ -386,10 +397,11 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
                             {activeMeasures.map(measure => {
                                 const name = getMLValue(measure.name, language);
                                 const value = measureValues[measure.id] ?? '';
+                                const label = requiredMeasureIds.has(measure.id) ? name : `${name} ${tOptionalMeasure}`;
                                 if (isCompoundMeasure(measure)) {
                                     return (
                                         <div key={measure.id} className={styles.measureItem}>
-                                            <label className={styles.measureLabel}>{name}</label>
+                                            <label className={styles.measureLabel}>{label}</label>
                                             <CompoundInput
                                                 kind={compoundKindOf(measure)}
                                                 value={typeof value === 'object' ? value : undefined}
@@ -402,7 +414,7 @@ const ProtocolSelection: React.FC<ProtocolSelectionProps> = ({
                                 }
                                 return (
                                     <div key={measure.id} className={styles.measureItem}>
-                                        <label className={styles.measureLabel}>{name}</label>
+                                        <label className={styles.measureLabel}>{label}</label>
                                         <input
                                             type="number"
                                             className={styles.measureInput}

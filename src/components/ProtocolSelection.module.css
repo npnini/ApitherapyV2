@@ -279,16 +279,53 @@
     font-style: italic;
 }
 
+/* Problems table and Ad-hoc card: stacked by default, side by side on wide screens */
+.protocolsRow {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: var(--spacing-lg);
+    align-items: start;
+    margin-bottom: var(--spacing-lg);
+}
+
+.protocolsRow > .tableSection,
+.protocolsRow > .adhocSection {
+    margin-bottom: 0;
+    min-width: 0;
+}
+
+@media (min-width: 1024px) {
+    .protocolsRow {
+        grid-template-columns: 2fr 1fr;
+    }
+}
+
+/* Measures: one per row, in the order set in the protocol */
 .measuresGrid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: var(--spacing-md);
+    grid-template-columns: 1fr;
+    gap: var(--spacing-sm);
 }
 
 .measureItem {
     display: flex;
     flex-direction: column;
     gap: var(--spacing-xs);
+}
+
+/* From tablet up: name and input on one row, names in one column so the inputs line up */
+@media (min-width: 641px) {
+    .measureItem {
+        display: grid;
+        grid-template-columns: minmax(10rem, 16rem) auto;
+        justify-content: start;
+        align-items: center;
+        column-gap: var(--spacing-md);
+    }
+
+    .measureItem > .measureInput {
+        width: 8rem;
+    }
 }
 
 .measureLabel {

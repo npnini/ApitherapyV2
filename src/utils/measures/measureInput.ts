@@ -50,3 +50,37 @@ export const toMeasureReading = (m: MeasureLike, v: MeasureInputValue | undefine
     }
     return { measureId: m.id, value: v as number };
 };
+
+/** True when nothing was typed in the field (for a compound measure: neither number nor unit). */
+export const isMeasureInputEmpty = (v: MeasureInputValue | undefined): boolean => {
+    if (v === undefined || v === '') return true;
+    if (isDraft(v)) return v.count === '' && v.unit === '';
+    return false;
+};
+
+/**
+ * True when the field allows saving: a required measure needs a complete value; a measure that is
+ * not required may also stay empty (but a half-typed compound value must be completed or cleared).
+ */
+export const isMeasureInputAcceptable = (m: MeasureLike, v: MeasureInputValue | undefined, required: boolean): boolean =>
+    isMeasureInputComplete(m, v) || (!required && isMeasureInputEmpty(v));
+
+/** Minimal protocol shape for deciding which measures are required. */
+export interface ProtocolMeasuresLike {
+    measureIds?: string[];
+    optionalMeasureIds?: string[];
+}
+
+/**
+ * The measures that must be filled in, for the protocols used in a treatment. A protocol's measure
+ * is required unless the protocol lists it in optionalMeasureIds; a measure shared by several
+ * protocols is required if any of them requires it.
+ */
+export const requiredMeasureIdsOf = (protocols: ProtocolMeasuresLike[]): Set<string> => {
+    const required = new Set<string>();
+    protocols.forEach(p => {
+        const optional = new Set(p.optionalMeasureIds || []);
+        (p.measureIds || []).forEach(id => { if (!optional.has(id)) required.add(id); });
+    });
+    return required;
+};

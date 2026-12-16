@@ -68,7 +68,8 @@ const TreatmentSummary: React.FC<TreatmentSummaryProps> = ({ treatment, language
             }
 
             // 3. Hydrate Protocols
-            setProtocols(allProtocols.filter(p => protocolIds.has(p.id)));
+            const usedProtocols = allProtocols.filter(p => protocolIds.has(p.id));
+            setProtocols(usedProtocols);
 
             // 4. Hydrate Points
             const allPoints = pointsSnap.docs.map(d => ({ ...d.data(), id: d.id } as StingPoint));
@@ -77,15 +78,18 @@ const TreatmentSummary: React.FC<TreatmentSummaryProps> = ({ treatment, language
 
             // 5. Hydrate Measures based on protocols used in treatment
             const allMeasures = measuresSnap.docs.map(d => ({ ...d.data(), id: d.id } as Measure));
+            // Same order as the caretaker's feedback screen: protocol by protocol, each in the
+            // order set in its definition; a measure shared by two protocols appears once
             const relevantMeasureIds = new Set<string>();
-
-            protocolIds.forEach(pid => {
-                const proto = allProtocols.find(p => p.id === pid);
-                if (proto && Array.isArray(proto.measureIds)) {
+            usedProtocols.forEach(proto => {
+                if (Array.isArray(proto.measureIds)) {
                     proto.measureIds.forEach(mid => relevantMeasureIds.add(mid));
                 }
             });
-            setMeasures(allMeasures.filter(m => relevantMeasureIds.has(m.id)));
+            const measureById = new Map(allMeasures.map(m => [m.id, m]));
+            setMeasures(Array.from(relevantMeasureIds)
+                .map(mid => measureById.get(mid))
+                .filter((m): m is Measure => m !== undefined));
 
             // 6. Values recorded before this treatment (event 'pre'); the latest wins if there are several
             const toMillis = (ts: any): number => (ts?.toMillis ? ts.toMillis() : ts?.seconds ? ts.seconds * 1000 : 0);

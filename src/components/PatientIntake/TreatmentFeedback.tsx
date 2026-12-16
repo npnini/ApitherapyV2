@@ -14,7 +14,7 @@ import TreatmentSummary from './TreatmentSummary';
 import CompoundInput from '../shared/CompoundInput';
 import {
     MeasureInputValue, MeasureReading,
-    compoundKindOf, isCompoundMeasure, isMeasureInputComplete, toMeasureReading,
+    compoundKindOf, isCompoundMeasure, isMeasureInputAcceptable, requiredMeasureIdsOf, toMeasureReading,
 } from '../../utils/measures/measureInput';
 
 interface TreatmentFeedbackProps {
@@ -48,6 +48,7 @@ const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatmen
 
     const tTreatmentSummary = useT('Treatment Summary');
     const tPatientFeedback = useT('Patient Feedback');
+    const tOptionalMeasure = useT('(optional)');
     const tFeedbackPlaceholder = useT('Enter patient feedback a day after treatment...');
     const tMeasures = useT('Measures');
     const tSaveFeedback = useT('Save Feedback');
@@ -84,11 +85,15 @@ const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatmen
         return allProtocols.filter(p => ids.has(p.id));
     }, [allProtocols, treatment]);
 
+    // Measures keep the order defined in each protocol's measure list
     const protocolMeasuresMap = useMemo(() => {
+        const byId = new Map(allMeasures.map(m => [m.id, m]));
         const map: Record<string, Measure[]> = {};
         activeProtocols.forEach(p => {
             if (p.measureIds) {
-                map[p.id] = allMeasures.filter(m => p.measureIds.includes(m.id));
+                map[p.id] = p.measureIds
+                    .map(id => byId.get(id))
+                    .filter((m): m is Measure => m !== undefined);
             }
         });
         return map;
@@ -99,7 +104,10 @@ const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatmen
         activeProtocols.forEach(p => {
             if (p.measureIds) p.measureIds.forEach(id => ids.add(id));
         });
-        return allMeasures.filter(m => ids.has(m.id));
+        const byId = new Map(allMeasures.map(m => [m.id, m]));
+        return Array.from(ids)
+            .map(id => byId.get(id))
+            .filter((m): m is Measure => m !== undefined);
     }, [activeProtocols, allMeasures]);
 
     useEffect(() => {
@@ -115,11 +123,14 @@ const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatmen
         setSaveStatus(null);
     };
 
+    // Required unless every protocol of the treatment that has the measure marks it as optional
+    const requiredMeasureIds = useMemo(() => requiredMeasureIdsOf(activeProtocols), [activeProtocols]);
+
     const isProtocolCompleted = useCallback((protocolId: string) => {
         const measures = protocolMeasuresMap[protocolId] || [];
         if (measures.length === 0) return true;
-        return measures.every(m => isMeasureInputComplete(m, measureValues[m.id]));
-    }, [protocolMeasuresMap, measureValues]);
+        return measures.every(m => isMeasureInputAcceptable(m, measureValues[m.id], requiredMeasureIds.has(m.id)));
+    }, [protocolMeasuresMap, measureValues, requiredMeasureIds]);
 
     const firstMissingProtocolName = useMemo(() => {
         const missing = activeProtocols.find(p => !isProtocolCompleted(p.id));
@@ -247,7 +258,7 @@ const TreatmentFeedback: React.FC<TreatmentFeedbackProps> = ({ patient, treatmen
                                                         return (
                                                             <div key={measure.id} className={styles.measureItem}>
                                                                 <div className={styles.measureInfo}>
-                                                                    <span className={styles.measureName}>{getMLValue(measure.name, language)}</span>
+                                                                    <span className={styles.measureName}>{getMLValue(measure.name, language)}{requiredMeasureIds.has(measure.id) ? '' : ` ${tOptionalMeasure}`}</span>
                                                                     <span className={styles.measureDesc}>{getMLValue(measure.description, language)}</span>
                                                                 </div>
                                                                 {isCompoundMeasure(measure) ? (

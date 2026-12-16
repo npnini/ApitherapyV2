@@ -195,20 +195,39 @@ export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone
       const expiresAt = new Date();
       expiresAt.setDate(expiresAt.getDate() + Number(retentionDays));
 
-      // Collect unique measure IDs from the problems linked to this treatment
+      // Read the treatment's protocols once: their names go in the summary,
+      // their measures make up the patient's form.
+      const protocolNames: string[] = [];
       let measureIds: string[] = [];
-      const problemIds = treatment.problemIds || [];
-
-      for (const pId of problemIds) {
-        const pDoc = await db.collection("cfg_problems").doc(pId).get();
+      // A measure is required unless every protocol that has it marks it optional
+      const requiredMeasureIds = new Set<string>();
+      const collectMeasures = (data: FirebaseFirestore.DocumentData) => {
+        if (!Array.isArray(data.measureIds)) return;
+        const optional = new Set<string>(Array.isArray(data.optionalMeasureIds) ? data.optionalMeasureIds : []);
+        measureIds.push(...data.measureIds);
+        data.measureIds.forEach((id: string) => { if (!optional.has(id)) requiredMeasureIds.add(id); });
+      };
+      const protocolIds: string[] = treatment.protocolIds || [];
+      for (const pId of protocolIds) {
+        const pDoc = await db.collection("cfg_protocols").doc(pId).get();
         if (pDoc.exists) {
           const data = pDoc.data() || {};
-          if (data.measureIds && Array.isArray(data.measureIds)) {
-            measureIds.push(...data.measureIds);
-          }
+          protocolNames.push(getByLanguage<string>(data.name, preferredLang, "en") || "Unknown Protocol");
+          collectMeasures(data);
         }
       }
 
+      // A sensitivity test also asks the sensitivity protocol's measures,
+      // as the caretaker's feedback screen does.
+      if (treatment.isSensitivityTest) {
+        const sensSnap = await db.collection("cfg_protocols").where("type", "==", "sensitivity").limit(1).get();
+        if (!sensSnap.empty && !protocolIds.includes(sensSnap.docs[0].id)) {
+          collectMeasures(sensSnap.docs[0].data() || {});
+        }
+      }
+
+      // Measures keep the order set in each protocol definition; a measure
+      // shared by two protocols is asked once, where it first appears.
       measureIds = [...new Set(measureIds)];
 
       // Fetch the full measure definitions because unauthenticated users
@@ -228,18 +247,8 @@ export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone
             min: typeof data.min === "number" ? data.min : null,
             max: typeof data.max === "number" ? data.max : null,
             improvementDirection: data.improvementDirection || null,
+            required: requiredMeasureIds.has(mDoc.id), // false: the patient may leave it empty
           });
-        }
-      }
-
-      // Fetch protocol names for the summary
-      const protocolNames: string[] = [];
-      const protocolIds = treatment.protocolIds || [];
-      for (const pId of protocolIds) {
-        const pDoc = await db.collection("cfg_protocols").doc(pId).get();
-        if (pDoc.exists) {
-          const data = pDoc.data() || {};
-          protocolNames.push(getByLanguage<string>(data.name, preferredLang, "en") || "Unknown Protocol");
         }
       }
 

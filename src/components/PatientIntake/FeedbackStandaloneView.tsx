@@ -9,7 +9,7 @@ import CompoundInput from '../shared/CompoundInput';
 import { COMPOUND_STRINGS_HE } from '../../utils/measures/compound';
 import {
     MeasureInputValue,
-    compoundKindOf, isCompoundMeasure, isMeasureInputComplete, toMeasureReading,
+    compoundKindOf, isCompoundMeasure, isMeasureInputAcceptable, toMeasureReading,
 } from '../../utils/measures/measureInput';
 
 interface MeasureDef {
@@ -21,6 +21,8 @@ interface MeasureDef {
     min: number;
     max: number;
     improvementDirection: 'UP' | 'DOWN';
+    /** false = the patient may leave it empty; missing (sessions created before this field) = required */
+    required?: boolean;
 }
 
 interface FeedbackSession {
@@ -86,6 +88,10 @@ const translations: Record<string, Record<string, string>> = {
     'Invalid link.': {
         'en': 'Invalid link.',
         'he': 'קישור לא תקין.'
+    },
+    '(optional)': {
+        'en': '(optional)',
+        'he': '(לא חובה)'
     },
     'You have already submitted feedback for this treatment.': {
         'en': 'You have already submitted feedback for this treatment.',
@@ -203,7 +209,7 @@ const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) 
     }
 
     const measures = session.measures || [];
-    const isFormValid = measures.every(m => isMeasureInputComplete(m, measureValues[m.id]));
+    const isFormValid = measures.every(m => isMeasureInputAcceptable(m, measureValues[m.id], m.required !== false));
 
     return (
         <div className={styles.cardContainer} dir={isRtl ? 'rtl' : 'ltr'}>
@@ -246,7 +252,7 @@ const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) 
                                     return (
                                         <div key={measure.id} className={styles.measureItem}>
                                             <div className={styles.measureHeader}>
-                                                <span className={styles.measureName}>{getMLValue(measure.name, lang)}</span>
+                                                <span className={styles.measureName}>{getMLValue(measure.name, lang)}{measure.required === false ? ` ${t('(optional)')}` : ''}</span>
                                                 <span className={styles.measureDesc}>{getMLValue(measure.description, lang)}</span>
                                             </div>
                                             {isCompoundMeasure(measure) ? (

@@ -288,6 +288,8 @@ const ProtocolAdmin: React.FC = () => {
                 rationale: typeof editingProtocol.rationale === 'object' ? editingProtocol.rationale : { [appConfig.defaultLanguage]: editingProtocol.rationale },
                 points: editingProtocol.points!,
                 measureIds: editingProtocol.measureIds || [],
+                // Measures whose value may be left empty in a treatment (only ones still selected)
+                optionalMeasureIds: (editingProtocol.optionalMeasureIds || []).filter(id => (editingProtocol.measureIds || []).includes(id)),
                 type: editingProtocol.type || 'standard',
                 documentUrl: documentUrl && Object.keys(documentUrl).length > 0 ? documentUrl : null,
                 status: editingProtocol.status || 'active',
@@ -427,6 +429,7 @@ const ProtocolAdmin: React.FC = () => {
             ...proto,
             points: pointIds,
             measureIds: proto.measureIds || [],
+            optionalMeasureIds: proto.optionalMeasureIds || [],
             type: proto.type || 'standard',
             name: typeof proto.name === 'string' ? { [appConfig.defaultLanguage]: proto.name } : proto.name,
             description: typeof proto.description === 'string' ? { [appConfig.defaultLanguage]: proto.description } : proto.description,
@@ -443,6 +446,7 @@ const ProtocolAdmin: React.FC = () => {
             rationale: { [appConfig.defaultLanguage]: '' },
             points: [],
             measureIds: [],
+            optionalMeasureIds: [],
             type: 'standard',
             status: 'active',
             reference_count: 0
@@ -664,7 +668,15 @@ const EditProtocolForm: React.FC<EditProtocolFormProps> = ({ protocol, allAcuPoi
     };
 
     const handleMeasureShuttleChange = (newSelection: ShuttleItem[]) => {
-        onUpdate({ ...protocol, measureIds: newSelection.map(item => item.id) });
+        const measureIds = newSelection.map(item => item.id);
+        // A newly added measure is required by default; drop removed measures from the optional list
+        const optionalMeasureIds = (protocol.optionalMeasureIds || []).filter(id => measureIds.includes(id));
+        onUpdate({ ...protocol, measureIds, optionalMeasureIds });
+    };
+
+    const handleMeasureRequiredChange = (measureId: string, required: boolean) => {
+        const others = (protocol.optionalMeasureIds || []).filter(id => id !== measureId);
+        onUpdate({ ...protocol, optionalMeasureIds: required ? others : [...others, measureId] });
     };
 
     const getLangDisplayName = (lang: string) => {
@@ -861,6 +873,22 @@ const EditProtocolForm: React.FC<EditProtocolFormProps> = ({ protocol, allAcuPoi
                                         selectedTitle={getTranslation('Selected measures')}
                                     />
                                 </div>
+                                {selectedMeasuresForShuttle.length > 0 && (
+                                    <div className={styles.requiredMeasures}>
+                                        <h4 className={styles.formLabel}><T>Measures that must have a value in the treatment</T></h4>
+                                        <p className={styles.requiredMeasuresHint}><T>Clear the box to make a measure optional.</T></p>
+                                        {selectedMeasuresForShuttle.map(item => (
+                                            <label key={item.id} className={styles.requiredMeasureRow}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={!(protocol.optionalMeasureIds || []).includes(item.id)}
+                                                    onChange={e => handleMeasureRequiredChange(item.id, e.target.checked)}
+                                                />
+                                                <span>{item.name}</span>
+                                            </label>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
 
                             <DocumentManagement

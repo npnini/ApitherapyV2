@@ -778,4 +778,26 @@ input:checked+.slider:before {
 .deleteButton:hover:not(:disabled) {
     color: var(--color-error) !important;
     background-color: var(--color-error-background);
-}
+}
+/* Which selected measures must have a value in a treatment (checked = required) */
+.requiredMeasures {
+    margin-top: var(--spacing-md);
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs);
+}
+
+.requiredMeasuresHint {
+    margin: 0 0 var(--spacing-xs);
+    font-size: var(--font-size-sm);
+    color: var(--color-text-secondary);
+}
+
+.requiredMeasureRow {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    font-size: var(--font-size-sm);
+    color: var(--color-text-primary);
+    cursor: pointer;
+}

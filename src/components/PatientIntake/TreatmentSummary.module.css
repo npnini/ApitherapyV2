@@ -44,9 +44,11 @@
     color: var(--color-primary);
 }
 
+/* One measure per row, in the order set in the protocol */
 .measureNamesList {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: flex-start;
     gap: 0.4rem;
 }
 
