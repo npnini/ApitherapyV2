@@ -1,37 +1,19 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { logger } from './utils/logger';
 
 import { TranslationProvider, useTranslationContext, T, useT } from './components/T';
 import { auth, db } from './firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, doc, getDocs, query, where, getDoc, addDoc, updateDoc, DocumentSnapshot, DocumentData, orderBy, limit, increment, serverTimestamp } from 'firebase/firestore';
+import { collection, doc, getDocs, query, where, getDoc, addDoc, updateDoc, DocumentSnapshot, DocumentData, QueryDocumentSnapshot, orderBy, limit, increment, serverTimestamp } from 'firebase/firestore';
 import Login from './components/Login';
 import PatientsDashboard from './components/PatientsDashboard';
 import Sidebar from './components/Sidebar';
-import ProtocolAdmin from './components/ProtocolAdmin';
-import PointsAdmin from './components/PointsAdmin';
-import MeasureAdmin from './components/MeasureAdmin/MeasureAdmin';
-import PointGroupAdmin from './components/PointGroupAdmin/PointGroupAdmin';
-import ProblemAdmin from './components/ProblemAdmin/ProblemAdmin';
-import QuestionnaireAdmin from './components/QuestionnaireAdmin/QuestionnaireAdmin';
-import ProtocolSelection from './components/ProtocolSelection';
-import TreatmentExecution from './components/TreatmentExecution';
-import TreatmentHistory from './components/TreatmentHistory';
-import UserDetails from './components/UserDetails';
 import { getVisiblePatientListFields } from './config/patientListFields';
 import SplitLayout from './components/shared/SplitLayout';
 import { useSplitAvailable } from './hooks/useSplitAvailable';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import MobileNav from './components/MobileNav';
-import ApplicationSettings from './components/ApplicationSettings';
-import BodyModelTuner from './components/BodyModelTuner';
-import PointSideAnalysis from './components/PointSideAnalysis';
-import UserManagement from './components/UserManagement';
-import ActivityLog from './components/ActivityLog';
-import TreatmentEffectiveness from './components/DataAnalysis/TreatmentEffectiveness';
-import CalendarPage from './components/Appointments/CalendarPage';
 import TodayPage from './components/Appointments/TodayPage';
-import KnowledgePage from './components/Knowledge/KnowledgePage';
 import { useTodayAppointments } from './hooks/useTodayAppointments';
 import { useNightlyTermsSignOut } from './hooks/useNightlyTermsSignOut';
 import { JoinedPatientData, MedicalData, QuestionnaireResponse } from './types/patient';
@@ -44,7 +26,6 @@ import { Protocol } from './types/protocol';
 import { TreatmentSession, VitalSigns } from './types/treatmentSession';
 import { logout } from './services/authService';
 import { logAction } from './services/auditLogService';
-import PatientIntake from './components/PatientIntake/PatientIntake';
 import FeedbackStandaloneView from './components/PatientIntake/FeedbackStandaloneView';
 import Modal from './components/common/Modal';
 import { BarChart2, Settings, User as UserIcon } from 'lucide-react';
@@ -52,6 +33,25 @@ import ConfirmationModal from './components/ConfirmationModal';
 import { countPatientTreatments, hasTreatmentToday } from './services/appointmentService';
 import './globals.css';
 import LoadingState from './components/common/LoadingState';
+
+// Screens not needed for the first page load on first use, each from its own file: admin screens,
+// the patient intake (3D model, charts), calendar, knowledge, data analysis, profile, settings.
+const ProtocolAdmin = lazy(() => import('./components/ProtocolAdmin'));
+const PointsAdmin = lazy(() => import('./components/PointsAdmin'));
+const MeasureAdmin = lazy(() => import('./components/MeasureAdmin/MeasureAdmin'));
+const PointGroupAdmin = lazy(() => import('./components/PointGroupAdmin/PointGroupAdmin'));
+const ProblemAdmin = lazy(() => import('./components/ProblemAdmin/ProblemAdmin'));
+const QuestionnaireAdmin = lazy(() => import('./components/QuestionnaireAdmin/QuestionnaireAdmin'));
+const UserDetails = lazy(() => import('./components/UserDetails'));
+const ApplicationSettings = lazy(() => import('./components/ApplicationSettings'));
+const BodyModelTuner = lazy(() => import('./components/BodyModelTuner'));
+const PointSideAnalysis = lazy(() => import('./components/PointSideAnalysis'));
+const UserManagement = lazy(() => import('./components/UserManagement'));
+const ActivityLog = lazy(() => import('./components/ActivityLog'));
+const TreatmentEffectiveness = lazy(() => import('./components/DataAnalysis/TreatmentEffectiveness'));
+const CalendarPage = lazy(() => import('./components/Appointments/CalendarPage'));
+const KnowledgePage = lazy(() => import('./components/Knowledge/KnowledgePage'));
+const PatientIntake = lazy(() => import('./components/PatientIntake/PatientIntake'));
 
 type View = 'dashboard' | 'patient_intake' | 'protocol_selection' | 'treatment_execution' | 'admin_protocols' | 'admin_points' | 'admin_point_groups' | 'admin_body_model' | 'point_side_analysis' | 'admin_measures' | 'admin_problems' | 'admin_questionnaires' | 'admin_users' | 'treatment_history' | 'user_details' | 'onboarding_test' | 'data_analysis' | 'activity_log' | 'appointments_today' | 'appointments_calendar' | 'knowledge';
 /** Knowledge search is on unless cfg_app_config/main.knowledgeSettings.enabled is false. */
@@ -112,6 +112,13 @@ const AppInner: React.FC = () => {
     const [knowledgeKey, setKnowledgeKey] = useState(0);
     // Landing rule (spec §5) is applied once per login, after the first patient load.
     const landedRef = useRef(false);
+    // Patient list load (fetchInitialData): a counter that marks stale loads, the patients whose
+    // medical record the background step has brought, and whether that step is still running.
+    const patientLoadSeqRef = useRef(0);
+    const detailsLoadedIdsRef = useRef<Set<string>>(new Set());
+    const [patientDetailsLoading, setPatientDetailsLoading] = useState(false);
+    // The app config read started at sign-in, used by the app config effect instead of a second read.
+    const appConfigPrefetchRef = useRef<Promise<DocumentSnapshot<DocumentData>> | null>(null);
 
     useEffect(() => {
         document.documentElement.dir = direction;
@@ -128,8 +135,10 @@ const AppInner: React.FC = () => {
 
         const fetchAppConfig = async () => {
             try {
-                const configDocRef = doc(db, 'cfg_app_config', 'main');
-                const configDocSnap = await getDoc(configDocRef);
+                // At sign-in the read was already started together with the user record
+                const prefetched = appConfigPrefetchRef.current;
+                appConfigPrefetchRef.current = null;
+                const configDocSnap = await (prefetched ?? getDoc(doc(db, 'cfg_app_config', 'main')));
                 if (configDocSnap.exists()) {
                     setAppConfig(configDocSnap.data());
                 } else {
@@ -165,30 +174,39 @@ const AppInner: React.FC = () => {
         if (snap.exists()) setAppUser({ uid: user.uid, ...snap.data() } as AppUser);
     };
 
+    // Patient list in two steps, so the first page shows as soon as the patients' names arrive:
+    //   1. the patients' own records (names, phones) → the list and Today show at once;
+    //   2. in the background, what the list adds per patient: medical record (problems, last
+    //      treatment) and treatments done. Opening a patient never waits for step 2: it reads
+    //      what it needs itself (loadPatientDetails).
     const fetchInitialData = useCallback(async (user: AppUser, targetCaretakerId?: string) => {
         if (!user || !user.uid || !appConfig) return;
         const effectiveCaretakerId = targetCaretakerId || user.uid;
+        // A newer load (e.g. "View As" another caretaker) makes this one's results stale.
+        const seq = ++patientLoadSeqRef.current;
         setIsLoading(true);
+        let patientDocs: QueryDocumentSnapshot<DocumentData>[] = [];
         try {
-            const protocolsQuery = query(collection(db, 'cfg_protocols'));
-            const problemsQuery = query(collection(db, 'cfg_problems'));
-            const measuresQuery = query(collection(db, 'cfg_measures'));
-            const questionnairesQuery = query(collection(db, 'cfg_questionnaires'));
-            // 1. Fetch PII from 'patients'
             const patientQuery = query(collection(db, "patients"), where("caretakerId", "==", effectiveCaretakerId));
-            const patientQuerySnapshot = await getDocs(patientQuery);
+            patientDocs = (await getDocs(patientQuery)).docs;
+            if (seq !== patientLoadSeqRef.current) return;
+            detailsLoadedIdsRef.current = new Set();
+            setPatients(patientDocs.map(d => ({ id: d.id, ...d.data(), medicalRecord: {} }) as JoinedPatientData));
+            setPatientDetailsLoading(patientDocs.length > 0);
+        } catch (error) {
+            logger.error("Error fetching patient data:", error);
+            return;
+        } finally {
+            if (seq === patientLoadSeqRef.current) setIsLoading(false);
+        }
+        void loadListDetails(patientDocs, seq);
+    }, [appConfig]);
 
-            const dashboardConfig = appConfig.patientDashboard || {};
-            const domain = dashboardConfig.domain;
-            const conditionKey = dashboardConfig.conditionQuestion;
-            const severityKey = dashboardConfig.severityQuestion;
-
-            const patientsDataPromises = patientQuerySnapshot.docs.map(async (patientDoc) => {
-                const pii = { id: patientDoc.id, ...patientDoc.data() } as JoinedPatientData;
-
-                // 2. Fetch Singleton Medical Data
-                const medicalDataRef = doc(db, 'patient_medical_data', patientDoc.id);
-                const medicalDataSnap = await getDoc(medicalDataRef);
+    // Step 2 of the patient list load (see fetchInitialData).
+    const loadListDetails = async (patientDocs: QueryDocumentSnapshot<DocumentData>[], seq: number) => {
+        try {
+            const recordsPromise = Promise.all(patientDocs.map(async patientDoc => {
+                const medicalDataSnap = await getDoc(doc(db, 'patient_medical_data', patientDoc.id));
                 const medicalData = medicalDataSnap.exists() ? medicalDataSnap.data() as MedicalData : {} as MedicalData;
 
                 // Fallback for missing lastTreatment date if any previous sessions exist
@@ -203,35 +221,11 @@ const AppInner: React.FC = () => {
                         }
                     }
                 }
+                return [patientDoc.id, medicalData] as const;
+            }));
 
-                // 3. Fetch Latest Questionnaire Response (for dashboard summary)
-                let condition = 'N/A';
-                let severity = 'N/A';
-                let latestQuestionnaire: QuestionnaireResponse | undefined = undefined;
-
-                if (domain) {
-                    const qDocRef = doc(db, 'questionnaire_responses', `${patientDoc.id}_${domain}`);
-                    const qSnap = await getDoc(qDocRef);
-                    if (qSnap.exists()) {
-                        latestQuestionnaire = { id: qSnap.id, ...qSnap.data() } as QuestionnaireResponse;
-                        if (conditionKey && latestQuestionnaire[conditionKey]) condition = latestQuestionnaire[conditionKey];
-                        if (severityKey && latestQuestionnaire[severityKey]) severity = latestQuestionnaire[severityKey];
-                    }
-                }
-
-                return {
-                    ...pii,
-                    medicalRecord: {
-                        ...medicalData,
-                        condition,
-                        severity
-                    },
-                    questionnaireResponse: latestQuestionnaire
-                } as JoinedPatientData;
-            }, [appConfig]);
-
-            // Patient list "Progress" (spec §10): treatments done per patient, loaded alongside.
-            const countsPromise = Promise.all(patientQuerySnapshot.docs.map(async patientDoc => {
+            // Patient list "Progress" (spec §10): treatments done per patient.
+            const countsPromise = Promise.all(patientDocs.map(async patientDoc => {
                 try {
                     return [patientDoc.id, await countPatientTreatments(patientDoc.id)] as const;
                 } catch (err) {
@@ -240,26 +234,65 @@ const AppInner: React.FC = () => {
                 }
             }));
 
-            const [resolvedPatients, counts] = await Promise.all([Promise.all(patientsDataPromises), countsPromise]);
-            setPatients(resolvedPatients);
+            const [records, counts] = await Promise.all([recordsPromise, countsPromise]);
+            if (seq !== patientLoadSeqRef.current) return;
+            const recordById = new Map(records);
+            // Keep anything newer already in the list; only the medical record is filled in.
+            setPatients(prev => prev.map(p => (p.id && recordById.has(p.id) ? { ...p, medicalRecord: recordById.get(p.id) } : p)));
+            detailsLoadedIdsRef.current = new Set(records.map(([id]) => id));
             setTreatmentCounts(Object.fromEntries(counts.filter(([, n]) => n !== null)) as Record<string, number>);
         } catch (error) {
-            logger.error("Error fetching patient data:", error);
+            logger.error("Error fetching patient details:", error);
         } finally {
-            setIsLoading(false);
+            if (seq === patientLoadSeqRef.current) setPatientDetailsLoading(false);
         }
-    }, [appConfig]);
+    };
+
+    /**
+     * What opening a patient needs that the list does not load: the questionnaire answers (always),
+     * and the medical record when the background load has not brought it yet. The intake shows and
+     * saves both, so a patient is never opened without them. Null when the read fails.
+     */
+    const loadPatientDetails = async <P extends Partial<JoinedPatientData>>(patient: P): Promise<P | null> => {
+        if (!patient.id) return patient;
+        const patientId = patient.id;
+        const domain = appConfig?.patientDashboard?.domain;
+        try {
+            const needMedical = !detailsLoadedIdsRef.current.has(patientId);
+            const [medicalSnap, questionnaireSnap] = await Promise.all([
+                needMedical ? getDoc(doc(db, 'patient_medical_data', patientId)) : Promise.resolve(null),
+                domain ? getDoc(doc(db, 'questionnaire_responses', `${patientId}_${domain}`)) : Promise.resolve(null),
+            ]);
+            const result: P = { ...patient };
+            if (medicalSnap) {
+                result.medicalRecord = {
+                    ...(medicalSnap.exists() ? medicalSnap.data() as MedicalData : {}),
+                    // Last treatment is filled by the background load; keep it if already there
+                    ...(patient.medicalRecord?.lastTreatment ? { lastTreatment: patient.medicalRecord.lastTreatment } : {}),
+                };
+            }
+            if (questionnaireSnap?.exists()) {
+                result.questionnaireResponse = { id: questionnaireSnap.id, ...questionnaireSnap.data() } as QuestionnaireResponse;
+            }
+            return result;
+        } catch (err) {
+            logger.error("Patient details fetch failed:", err);
+            return null;
+        }
+    };
 
     useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, async (user: User | null) => {
             if (user) {
-                const appUserData = await fetchUserData(user);
-                let termsCfg: UserTermsConfig = {};
-                try {
-                    termsCfg = await getUserTermsConfig();
-                } catch (err) {
+                // The user record, the User Terms config and the app config are read at the same time.
+                const configRead = getDoc(doc(db, 'cfg_app_config', 'main'));
+                configRead.catch(() => { /* handled where it is awaited (app config effect) */ });
+                appConfigPrefetchRef.current = configRead;
+                const termsRead = getUserTermsConfig().catch(err => {
                     logger.error("User Terms config fetch failed:", err);
-                }
+                    return {} as UserTermsConfig;
+                });
+                const [appUserData, termsCfg] = await Promise.all([fetchUserData(user), termsRead]);
                 setUserTermsCfg(termsCfg);
                 setAppUser(appUserData);
             } else {
@@ -382,8 +415,10 @@ const AppInner: React.FC = () => {
     const knowledgeEnabled = knowledgeEnabledFor(appConfig);
 
     // Today → "Open patient": the intake on its Appointments tab.
-    const handleOpenPatientFromToday = (patient: JoinedPatientData) => {
-        setSelectedPatient(patient);
+    const handleOpenPatientFromToday = async (patient: JoinedPatientData) => {
+        const full = await loadPatientDetails(patient);
+        if (!full) return;
+        setSelectedPatient(full);
         setIntakeInitialViewState('tabs');
         setIntakeInitialTab('appointments');
         showIntake();
@@ -404,12 +439,13 @@ const AppInner: React.FC = () => {
     };
 
     // "Back to patient": reopen the intake on its Appointments tab, with the latest patient data.
-    const handleBackToPatient = () => {
+    const handleBackToPatient = async () => {
         const saved = calendarReturnPatient;
         setCalendarFocusDate(null);
         setCalendarReturnPatient(null);
         if (!saved) return;
-        const latest = patients.find(p => p.id === saved.id) || saved;
+        const latest = await loadPatientDetails(patients.find(p => p.id === saved.id) || saved);
+        if (!latest) return;
         setSelectedPatient(latest);
         setIntakeInitialViewState('tabs');
         setIntakeInitialTab('appointments');
@@ -444,8 +480,10 @@ const AppInner: React.FC = () => {
         setCurrentView('dashboard');
     };
 
-    const handleUpdatePatient = (patient: JoinedPatientData) => {
-        setSelectedPatient(patient);
+    const handleUpdatePatient = async (patient: JoinedPatientData) => {
+        const full = await loadPatientDetails(patient);
+        if (!full) return;
+        setSelectedPatient(full);
         setIntakeInitialViewState('tabs');
         showIntake();
     };
@@ -603,13 +641,17 @@ const AppInner: React.FC = () => {
             setSameDayStartPatient(patient);
             return;
         }
-        setSelectedPatient(patient);
+        const full = await loadPatientDetails(patient);
+        if (!full) return;
+        setSelectedPatient(full);
         setIntakeInitialViewState('sessionOpening');
         showIntake();
     };
 
-    const handleShowTreatments = (patient: JoinedPatientData) => {
-        setSelectedPatient(patient);
+    const handleShowTreatments = async (patient: JoinedPatientData) => {
+        const full = await loadPatientDetails(patient);
+        if (!full) return;
+        setSelectedPatient(full);
         setIntakeInitialViewState('tabs');
         setIntakeInitialTab('treatments');
         showIntake();
@@ -690,7 +732,7 @@ const AppInner: React.FC = () => {
         const effectiveUser = impersonatedUser || appUser;
 
         const patientsDashboardEl = (
-            <PatientsDashboard user={appUser} visibleFields={getVisiblePatientListFields(appConfig?.patientListSettings?.availableFields, effectiveUser?.patientListFields)} patients={patients} onAddPatient={handleAddPatient} onUpdatePatient={handleUpdatePatient} onShowTreatments={handleShowTreatments} onStartTreatment={handleStartTreatmentFlow} isSaving={saveStatus === 'saving'} caretakerId={viewAsCaretakerId || appUser.uid} treatmentCounts={treatmentCounts} onOpenToday={handleTodayClick} />
+            <PatientsDashboard user={appUser} visibleFields={getVisiblePatientListFields(appConfig?.patientListSettings?.availableFields, effectiveUser?.patientListFields)} patients={patients} onAddPatient={handleAddPatient} onUpdatePatient={handleUpdatePatient} onShowTreatments={handleShowTreatments} onStartTreatment={handleStartTreatmentFlow} isSaving={saveStatus === 'saving'} caretakerId={viewAsCaretakerId || appUser.uid} treatmentCounts={treatmentCounts} detailsLoading={patientDetailsLoading} onOpenToday={handleTodayClick} />
         );
 
         // Today's agenda; wide screens can also show the patient list next to it (My Profile → Screen layout).
@@ -745,6 +787,8 @@ const AppInner: React.FC = () => {
                     ? <MobileNav open={navOpen} onOpenChange={setNavOpen}>{sidebarEl}</MobileNav>
                     : sidebarEl}
                 <main className={`flex-grow min-w-0 p-4 md:p-8 overflow-y-auto${isCompactNav ? ' min-h-0' : ''}`}>
+                    {/* A screen opened for the first time loads its code: the sidebar stays, the page shows a loader */}
+                    <Suspense fallback={<LoadingState rows={5} label={<T>Loading...</T>} />}>
                     {
                         isDashboardView ?
                             patientsDashboardEl
@@ -851,6 +895,7 @@ const AppInner: React.FC = () => {
                             <ApplicationSettings user={appUser} onClose={() => setIsSettingsModalOpen(false)} />
                         </Modal>
                     )}
+                    </Suspense>
 
                 </main>
             </div>

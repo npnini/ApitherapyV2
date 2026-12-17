@@ -23,6 +23,8 @@ interface PatientsDashboardProps {
   caretakerId: string;
   /** Treatments recorded per patient id ("Progress" = done / planned). */
   treatmentCounts: Record<string, number>;
+  /** True while problems, last treatment and treatments done are still loading (shown as "…"). */
+  detailsLoading?: boolean;
   /** Opens the Today page (click on a next meeting that is today). */
   onOpenToday: () => void;
   /** Optional details to show (keys from config/patientListFields); the patient initials and actions are always shown. */
@@ -38,7 +40,7 @@ const LIST_FILTERS: { id: ListFilter; label: string }[] = [
   { id: 'finished', label: 'Treatment series finished' },
 ];
 
-const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, onAddPatient, onStartTreatment, onUpdatePatient, onShowTreatments, isSaving, caretakerId, treatmentCounts, onOpenToday, visibleFields }) => {
+const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, onAddPatient, onStartTreatment, onUpdatePatient, onShowTreatments, isSaving, caretakerId, treatmentCounts, detailsLoading = false, onOpenToday, visibleFields }) => {
   const show = (field: string) => visibleFields.includes(field);
   const { language } = useTranslationContext();
   const now = useNow(60_000);
@@ -127,7 +129,7 @@ const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, o
   const renderProgress = (patient: JoinedPatientData) => {
     const done = patient.id !== undefined ? treatmentCounts[patient.id] : undefined;
     const planned = patient.appointmentPlan?.plannedSessions;
-    if (done === undefined) return <span className={styles.noValue}>—</span>;
+    if (done === undefined) return <span className={styles.noValue}>{detailsLoading ? '…' : '—'}</span>;
     const pct = typeof planned === 'number' && planned > 0 ? Math.min(100, Math.round((done / planned) * 100)) : null;
     // Series state (UI redesign): finished = done equals planned (green, check); over plan = more than planned (amber)
     const hasPlan = typeof planned === 'number' && planned > 0;
@@ -255,7 +257,7 @@ const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, o
                     {(() => {
                       // One problem per line (UI redesign Tier 2): a narrower column, no "a, b" running off the end
                       const names = getActiveProblemNames(patient);
-                      if (names.length === 0) return <span className={styles.noValue}>N/A</span>;
+                      if (names.length === 0) return <span className={styles.noValue}>{detailsLoading ? '…' : 'N/A'}</span>;
                       return (
                         <Tooltip text={names.join(', ')} className={styles.problemsTooltip}>
                           <ul className={styles.problemsList}>
@@ -277,7 +279,7 @@ const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, o
                       <div className={`${styles.lastTreatment} ${styles.colLastTreatment}`}>
                         {patient.medicalRecord?.lastTreatment
                           ? formatDate(new Date(patient.medicalRecord.lastTreatment))
-                          : <T>N/A</T>}
+                          : detailsLoading ? '…' : <T>N/A</T>}
                       </div>
                     )}
                   </div>
