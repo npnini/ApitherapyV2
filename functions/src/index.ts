@@ -201,7 +201,7 @@ export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone
       let measureIds: string[] = [];
       // A measure is required unless every protocol that has it marks it optional
       const requiredMeasureIds = new Set<string>();
-      const collectMeasures = (data: FirebaseFirestore.DocumentData) => {
+      const collectMeasures = (data: admin.firestore.DocumentData) => {
         if (!Array.isArray(data.measureIds)) return;
         const optional = new Set<string>(Array.isArray(data.optionalMeasureIds) ? data.optionalMeasureIds : []);
         measureIds.push(...data.measureIds);
@@ -351,8 +351,10 @@ const isValidFeedbackReading = (m: FeedbackSessionMeasure | undefined, value: un
   if (m.type === "compound" && kind) {
     if (value < 0 || value > 10 || !compound || typeof compound !== "object") return false;
     const { count, unit } = compound as { count?: unknown; unit?: unknown };
-    const limits = typeof unit === "string" ? COMPOUND_MAX_COUNT[unit] : undefined;
-    return !!limits && typeof count === "number" && Number.isInteger(count) && count >= 0 && count <= limits[kind];
+    // Own entries only (a unit from the request never reaches a built-in property)
+    const limits = typeof unit === "string" ? new Map(Object.entries(COMPOUND_MAX_COUNT)).get(unit) : undefined;
+    const maxCount = limits ? (kind === "duration" ? limits.duration : limits.frequency) : -1;
+    return typeof count === "number" && Number.isInteger(count) && count >= 0 && count <= maxCount;
   }
   if (compound !== undefined) return false;
   if (typeof m.min === "number" && value < m.min) return false;
@@ -391,22 +393,23 @@ export const onFeedbackSessionComplete = onDocumentUpdated("feedback_sessions/{s
     // A response is a number (simple measure) or { value, compound } (compound measure: the
     // 0–10 score computed by the page plus the entered { count, unit }).
     // The page is public, so values not made by its own fields are dropped (and logged).
+    // Each reading keeps its measure, so the check below needs no index lookup
     const readings = sessionMeasures.map((m: FeedbackSessionMeasure) => {
       const response = responses[m.id];
       if (response && typeof response === "object" && "value" in response) {
         const { value, compound } = response as { value: unknown; compound?: unknown };
-        return compound ? { measureId: m.id, value, compound } : { measureId: m.id, value };
+        return { measure: m, reading: compound ? { measureId: m.id, value, compound } : { measureId: m.id, value } };
       }
       return {
-        measureId: m.id,
-        value: response,
+        measure: m,
+        reading: { measureId: m.id, value: response } as { measureId: string; value: unknown; compound?: unknown },
       };
-    }).filter((r: { measureId: string; value: unknown; compound?: unknown }, i: number) => {
+    }).filter(({ measure, reading: r }: { measure: FeedbackSessionMeasure; reading: { measureId: string; value: unknown; compound?: unknown } }) => {
       if (r.value === undefined || r.value === "") return false;
-      if (isValidFeedbackReading(sessionMeasures[i], r.value, r.compound)) return true;
+      if (isValidFeedbackReading(measure, r.value, r.compound)) return true;
       logger.warn(`Feedback session ${event.params.sessionId}: dropped an invalid value for measure ${r.measureId}`);
       return false;
-    });
+    }).map(({ reading }: { reading: { measureId: string; value: unknown; compound?: unknown } }) => reading);
 
     const usedMeasureIds = readings.map((r: { measureId: string }) => r.measureId);
 
