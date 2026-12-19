@@ -20,6 +20,7 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
   doc, setDoc, getDoc, updateDoc, deleteDoc, collection, query, where, getDocs, Timestamp,
+  addDoc, serverTimestamp,
 } from 'firebase/firestore';
 
 let testEnv;
@@ -575,5 +576,162 @@ test('firestore.rules: first publish gives no grace to users who never accepted'
 
   await t.test('a caretaker with no termsVersion is refused even inside the window', async () => {
     await assertFails(getDoc(doc(dbAs('caretakerA-uid'), 'patients/patientA')));
+  });
+});
+
+// Server-side data protection (plan of 17/12/2026): records stay with their patient, clinical data
+// is never deleted, completed treatments are frozen, patients move between caretakers only by an
+// admin, user profiles are private, activity log entries are genuine, and the patient feedback
+// form must answer every required measure.
+test('firestore.rules: server-side data protection', async (t) => {
+  await seed(async (db) => {
+    await setDoc(doc(db, 'users/admin-uid'), { role: 'admin', fullName: 'Plain admin' });
+    await setDoc(doc(db, 'users/super-uid'), { role: 'superadmin', fullName: 'S' });
+    await setDoc(doc(db, 'patients/patientC'), { caretakerId: 'caretakerA-uid', fullName: 'Patient C' });
+
+    await setDoc(doc(db, 'treatments/tOpen'), {
+      patientId: 'patientA', caretakerId: 'caretakerA-uid', status: 'Incomplete',
+      treatmentNumber: 1, createdTimestamp: START, protocolIds: [],
+    });
+    await setDoc(doc(db, 'treatments/tDone'), {
+      patientId: 'patientA', caretakerId: 'caretakerA-uid', status: 'Completed',
+      treatmentNumber: 2, createdTimestamp: START, finalNotes: 'ok',
+    });
+    // An older record without caretakerId / treatmentNumber / createdTimestamp
+    await setDoc(doc(db, 'treatments/tLegacy'), { patientId: 'patientA', status: 'Incomplete' });
+    await setDoc(doc(db, 'measured_values/mA'), { patientId: 'patientA', readings: [] });
+    await setDoc(doc(db, 'questionnaire_responses/qA'), { patientId: 'patientA', domain: 'x' });
+
+    const session = { patientId: 'patientA', treatmentId: 'tDone', status: 'pending', measures: [] };
+    await setDoc(doc(db, 'feedback_sessions/fsRequired'), { ...session, requiredMeasureIds: ['m1', 'm2'] });
+    await setDoc(doc(db, 'feedback_sessions/fsRequired2'), { ...session, requiredMeasureIds: ['m1', 'm2'] });
+    await setDoc(doc(db, 'feedback_sessions/fsOld'), session); // created before requiredMeasureIds
+  });
+  const A = () => dbAs('caretakerA-uid');
+  const anon = () => testEnv.unauthenticatedContext().firestore();
+  const complete = (responses) => ({ status: 'completed', responses, feedbackText: '', completedAt: serverTimestamp(), event: 'post' });
+
+  // 1. Records stay with their patient
+  await t.test("1. a caretaker cannot move their own records onto another caretaker's patient", async () => {
+    await assertFails(updateDoc(doc(A(), 'treatments/tOpen'), { patientId: 'patientB' }));
+    await assertFails(updateDoc(doc(A(), 'measured_values/mA'), { patientId: 'patientB' }));
+    await assertFails(updateDoc(doc(A(), 'questionnaire_responses/qA'), { patientId: 'patientB' }));
+  });
+
+  await t.test('1. the owner still updates the records', async () => {
+    await assertSucceeds(updateDoc(doc(A(), 'treatments/tOpen'), { protocolIds: ['p1'], updatedTimestamp: serverTimestamp() }));
+    await assertSucceeds(setDoc(doc(A(), 'measured_values/mA'), { patientId: 'patientA', readings: [{ measureId: 'm1', value: 3 }] }));
+    await assertSucceeds(setDoc(doc(A(), 'questionnaire_responses/qA'), { patientId: 'patientA', answers: { q1: 'y' } }, { merge: true }));
+  });
+
+  // 2. Patient reassignment
+  await t.test('2. the owner cannot hand a patient to another caretaker', async () => {
+    await assertFails(updateDoc(doc(A(), 'patients/patientC'), { caretakerId: 'caretakerB-uid' }));
+  });
+
+  await t.test("2. an admin cannot edit another caretaker's patient details", async () => {
+    await assertFails(updateDoc(doc(dbAs('admin-uid'), 'patients/patientC'), { fullName: 'Changed' }));
+  });
+
+  await t.test('2. an admin can move a patient to another caretaker', async () => {
+    await assertSucceeds(updateDoc(doc(dbAs('admin-uid'), 'patients/patientC'), { caretakerId: 'caretakerB-uid', updatedTimestamp: serverTimestamp() }));
+  });
+
+  // 3. No deletes of clinical data
+  await t.test('3. nobody deletes treatments, measured values or questionnaire responses from the app', async () => {
+    await assertFails(deleteDoc(doc(A(), 'treatments/tOpen')));
+    await assertFails(deleteDoc(doc(A(), 'measured_values/mA')));
+    await assertFails(deleteDoc(doc(A(), 'questionnaire_responses/qA')));
+    await assertFails(deleteDoc(doc(dbAs('super-uid'), 'treatments/tOpen')));
+  });
+
+  // 4. Treatment fields that never change, and completed treatments
+  await t.test('4. who gave a treatment, its number and creation time never change', async () => {
+    await assertFails(updateDoc(doc(A(), 'treatments/tOpen'), { caretakerId: 'caretakerB-uid' }));
+    await assertFails(updateDoc(doc(A(), 'treatments/tOpen'), { treatmentNumber: 7 }));
+    await assertFails(updateDoc(doc(A(), 'treatments/tOpen'), { createdTimestamp: END }));
+  });
+
+  await t.test('4. an older treatment without those fields can still be saved and get them', async () => {
+    await assertSucceeds(setDoc(doc(A(), 'treatments/tLegacy'), {
+      patientId: 'patientA', caretakerId: 'caretakerA-uid', treatmentNumber: 3, status: 'Incomplete',
+    }, { merge: true }));
+  });
+
+  await t.test("4. a completed treatment takes the caretaker's feedback", async () => {
+    await assertSucceeds(setDoc(doc(A(), 'treatments/tDone'), {
+      patientFeedbackMeasureReadingId: 'r1', patientFeedback: 'better', updatedTimestamp: serverTimestamp(),
+    }, { merge: true }));
+  });
+
+  await t.test('4. nothing else in a completed treatment changes', async () => {
+    await assertFails(updateDoc(doc(A(), 'treatments/tDone'), { finalNotes: 'changed' }));
+    await assertFails(updateDoc(doc(A(), 'treatments/tDone'), { status: 'Incomplete' }));
+    await assertFails(updateDoc(doc(A(), 'treatments/tDone'), { stungPoints: { p1: { left: 1, right: 0, single: 0 } } }));
+  });
+
+  // 5. User profiles
+  await t.test("5. a caretaker or a plain admin cannot read another user's profile", async () => {
+    await assertFails(getDoc(doc(dbAs('caretakerB-uid'), 'users/caretakerA-uid')));
+    await assertFails(getDoc(doc(dbAs('admin-uid'), 'users/caretakerA-uid')));
+    await assertFails(getDocs(collection(dbAs('caretakerA-uid'), 'users')));
+  });
+
+  await t.test('5. own profile, superadmin and "View as" admin can read', async () => {
+    await assertSucceeds(getDoc(doc(dbAs('caretakerA-uid'), 'users/caretakerA-uid')));
+    await assertSucceeds(getDoc(doc(dbAs('super-uid'), 'users/caretakerA-uid')));
+    await assertSucceeds(getDoc(doc(dbAs('impersonator-uid'), 'users/caretakerA-uid')));
+    await assertSucceeds(getDocs(collection(dbAs('impersonator-uid'), 'users')));
+  });
+
+  // 6. Activity log
+  const logEntry = (overrides = {}) => ({
+    timestamp: serverTimestamp(), userId: 'caretakerA-uid', userRole: 'caretaker', category: 'patient',
+    action: 'view', entityType: 'patient', entityId: 'patientA', entityName: '', detail: '', patientId: 'patientA',
+    ...overrides,
+  });
+
+  await t.test('6. a user writes an entry in their own name, role and the server time', async () => {
+    await assertSucceeds(addDoc(collection(A(), 'app_audit_log'), logEntry()));
+  });
+
+  await t.test('6. entries in another name, another role, a made-up time or with extra fields are refused', async () => {
+    await assertFails(addDoc(collection(A(), 'app_audit_log'), logEntry({ userId: 'caretakerB-uid' })));
+    await assertFails(addDoc(collection(A(), 'app_audit_log'), logEntry({ userRole: 'superadmin' })));
+    await assertFails(addDoc(collection(A(), 'app_audit_log'), logEntry({ timestamp: START })));
+    await assertFails(addDoc(collection(A(), 'app_audit_log'), logEntry({ diagnosis: 'x' })));
+    await assertFails(addDoc(collection(anon(), 'app_audit_log'), logEntry()));
+  });
+
+  // 7. Patient feedback form
+  await t.test('7. the patient cannot complete the form without every required measure', async () => {
+    await assertFails(updateDoc(doc(anon(), 'feedback_sessions/fsRequired'), complete({ m1: 5 })));
+    await assertFails(updateDoc(doc(anon(), 'feedback_sessions/fsRequired'), { status: 'completed', completedAt: serverTimestamp() }));
+  });
+
+  await t.test('7. the patient completes the form with every required measure', async () => {
+    await assertSucceeds(updateDoc(doc(anon(), 'feedback_sessions/fsRequired2'), complete({ m1: 5, m2: { value: 4, compound: { count: 2, unit: 'day' } } })));
+  });
+
+  await t.test('7. a session created before required measures were stored requires none', async () => {
+    await assertSucceeds(updateDoc(doc(anon(), 'feedback_sessions/fsOld'), complete({})));
+  });
+
+  await t.test('7. a completed session cannot be completed again', async () => {
+    await assertFails(updateDoc(doc(anon(), 'feedback_sessions/fsRequired2'), complete({ m1: 1, m2: 1 })));
+  });
+
+  // 9. Feedback sessions are written only by the sweeper (server) and the patient's completion
+  //    (decided 18/12/2026): a session names the treatment that onFeedbackSessionComplete updates.
+  await t.test("9. a caretaker cannot create a session, e.g. one naming another caretaker's treatment", async () => {
+    await assertFails(setDoc(doc(A(), 'feedback_sessions/fsForged'), {
+      patientId: 'patientA', treatmentId: 'tOther', status: 'pending', measures: [],
+    }));
+  });
+
+  await t.test("9. a caretaker cannot change a session's treatment, nor delete a session", async () => {
+    await assertFails(updateDoc(doc(A(), 'feedback_sessions/fsRequired'), { treatmentId: 'tOther' }));
+    await assertFails(updateDoc(doc(A(), 'feedback_sessions/fsRequired'), { ...complete({ m1: 1, m2: 1 }), treatmentId: 'tOther' }));
+    await assertFails(deleteDoc(doc(A(), 'feedback_sessions/fsRequired')));
   });
 });

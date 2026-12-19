@@ -213,6 +213,29 @@ export const getTreatmentCount = async (patientId: string): Promise<number> => {
 };
 
 /**
+ * The number for a patient's next treatment: one more than the highest number already used,
+ * read from both the treatmentNumber field and the "<patient>_<n>" document id. Not the count
+ * plus one: when a treatment is missing (e.g. removed in the console) the count is lower than
+ * the highest number, and count + 1 would name an existing treatment (decided 18/12/2026).
+ */
+export const getNextTreatmentNumber = async (patientId: string): Promise<number> => {
+    const q = query(collection(db, 'treatments'), where('patientId', '==', patientId));
+    const snapshot = await getDocs(q);
+    const idPrefix = `${patientId}_`;
+    let highest = 0;
+    snapshot.forEach(d => {
+        const fieldNumber = Number(d.data().treatmentNumber);
+        if (Number.isInteger(fieldNumber) && fieldNumber > highest) highest = fieldNumber;
+        if (d.id.startsWith(idPrefix)) {
+            const idNumber = Number(d.id.slice(idPrefix.length));
+            // Older ids end in a timestamp, not a sequence number: ignore those.
+            if (Number.isInteger(idNumber) && idNumber < 1_000_000 && idNumber > highest) highest = idNumber;
+        }
+    });
+    return highest + 1;
+};
+
+/**
  * Fetches all measured value readings for a patient, ordered ascending by document ID (= time).
  */
 export const getMeasuredValueReadings = async (patientId: string): Promise<MeasuredValueReading[]> => {

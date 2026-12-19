@@ -97,6 +97,26 @@ const translations: Record<string, Record<string, string>> = {
         'en': 'You have already submitted feedback for this treatment.',
         'he': 'כבר שלחת משוב עבור טיפול זה.'
     },
+    // {min} and {max} are replaced with the measure's range
+    'Enter a number from {min} to {max}.': {
+        'en': 'Enter a number from {min} to {max}.',
+        'he': 'יש להזין מספר בין {min} ל-{max}.'
+    },
+    'This number is outside the allowed range.': {
+        'en': 'This number is outside the allowed range.',
+        'he': 'המספר מחוץ לטווח המותר.'
+    },
+};
+
+/**
+ * True when a number typed for a simple measure is outside the measure's min–max. Such a value is
+ * also dropped by the server (onFeedbackSessionComplete), so the page refuses it first.
+ */
+const isOutOfRange = (m: MeasureDef, v: MeasureInputValue | undefined): boolean => {
+    if (typeof v !== 'number' || isCompoundMeasure(m)) return false;
+    const min = typeof m.min === 'number' ? m.min : null;
+    const max = typeof m.max === 'number' ? m.max : null;
+    return (min !== null && v < min) || (max !== null && v > max);
 };
 
 const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) => {
@@ -209,7 +229,12 @@ const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) 
     }
 
     const measures = session.measures || [];
-    const isFormValid = measures.every(m => isMeasureInputAcceptable(m, measureValues[m.id], m.required !== false));
+    const isFormValid = measures.every(m =>
+        isMeasureInputAcceptable(m, measureValues[m.id], m.required !== false) && !isOutOfRange(m, measureValues[m.id]));
+    const rangeMessage = (m: MeasureDef): string =>
+        typeof m.min === 'number' && typeof m.max === 'number'
+            ? t('Enter a number from {min} to {max}.').replace('{min}', String(m.min)).replace('{max}', String(m.max))
+            : t('This number is outside the allowed range.');
 
     return (
         <div className={styles.cardContainer} dir={isRtl ? 'rtl' : 'ltr'}>
@@ -273,6 +298,9 @@ const FeedbackStandaloneView: React.FC<{ sessionId: string }> = ({ sessionId }) 
                                                 placeholder={`${measure.min ?? 0} – ${measure.max ?? 10}`}
                                                 onChange={e => handleMeasureChange(measure.id, e.target.value === '' ? '' : Number(e.target.value))}
                                             />
+                                            )}
+                                            {isOutOfRange(measure, measureValues[measure.id]) && (
+                                                <span className={styles.rangeError} role="alert">{rangeMessage(measure)}</span>
                                             )}
                                         </div>
                                     );

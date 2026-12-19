@@ -12,7 +12,7 @@ import {
 import { ref, getDownloadURL } from 'firebase/storage';
 import { db, storage, auth } from '../../firebase';
 import { PatientDocument } from '../../types/patient';
-import { uploadFile, deleteFile } from '../../services/storageService';
+import { uploadFile, deleteFile, patientFileProblem } from '../../services/storageService';
 import Modal from '../common/Modal';
 import ConfirmationModal from '../ConfirmationModal';
 import { T, useT } from '../T';
@@ -37,6 +37,8 @@ const DocumentsTab: React.FC<DocumentsTabProps> = ({ patientId }) => {
     const [newDescription, setNewDescription] = useState('');
     const [newType, setNewType] = useState<'Document' | 'Image'>('Document');
     const [newFile, setNewFile] = useState<File | null>(null);
+    // Why the chosen file was refused (not a PDF or image, or 20 MB or more); '' = no problem
+    const [fileProblem, setFileProblem] = useState<'' | 'type' | 'size'>('');
 
     // Delete state
     const [documentToDelete, setDocumentToDelete] = useState<PatientDocument | null>(null);
@@ -56,6 +58,14 @@ const DocumentsTab: React.FC<DocumentsTabProps> = ({ patientId }) => {
     const tNoFileChosen = useT('No file chosen');
     const tDocument = useT('Document');
     const tImage = useT('Image');
+    const tFileTypeProblem = useT('Only PDF files and images can be added to a patient.');
+    const tFileSizeProblem = useT('The file is too large: a patient file must be smaller than 20 MB.');
+
+    const handleFileChosen = (file: File | null) => {
+        const problem = file ? patientFileProblem(file) : '';
+        setFileProblem(problem);
+        setNewFile(problem ? null : file);
+    };
 
     const loadDocuments = useCallback(async () => {
         if (!patientId) {
@@ -170,6 +180,7 @@ const DocumentsTab: React.FC<DocumentsTabProps> = ({ patientId }) => {
         setNewDescription('');
         setNewType('Document');
         setNewFile(null);
+        setFileProblem('');
     };
 
     const formatDate = (timestamp: any): string => {
@@ -316,8 +327,8 @@ const DocumentsTab: React.FC<DocumentsTabProps> = ({ patientId }) => {
                             ref={fileInputRef}
                             type="file"
                             className={docStyles.fileInputHidden}
-                            accept={newType === 'Image' ? 'image/*' : undefined}
-                            onChange={e => setNewFile(e.target.files?.[0] ?? null)}
+                            accept={newType === 'Image' ? 'image/*' : 'application/pdf'}
+                            onChange={e => { handleFileChosen(e.target.files?.[0] ?? null); e.target.value = ''; }}
                         />
                         <button
                             type="button"
@@ -330,6 +341,11 @@ const DocumentsTab: React.FC<DocumentsTabProps> = ({ patientId }) => {
                             {newFile?.name || tNoFileChosen}
                         </span>
                     </div>
+                    {fileProblem && (
+                        <p className={docStyles.fileError} role="alert">
+                            {fileProblem === 'type' ? tFileTypeProblem : tFileSizeProblem}
+                        </p>
+                    )}
                 </div>
 
                 {isUploading && (

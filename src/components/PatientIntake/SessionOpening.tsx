@@ -11,7 +11,7 @@ import { T, useT, useTranslationContext } from '../T';
 import { Loader, Plus, X, UploadCloud, FileText } from 'lucide-react';
 import { httpsCallable } from 'firebase/functions';
 import { functions } from '../../firebase';
-import { uploadFile } from '../../services/storageService';
+import { uploadFile, patientFileProblem } from '../../services/storageService';
 import styles from './SessionOpening.module.css';
 import type { CompoundValue } from '../../utils/measures/compound';
 
@@ -65,6 +65,16 @@ const SessionOpening: React.FC<SessionOpeningProps> = ({ patient, initialData, o
     const [documentDescription, setDocumentDescription] = useState('');
     const [documentType, setDocumentType] = useState<'Document' | 'Image'>('Document');
     const [isUploading, setIsUploading] = useState(false);
+    // Why the chosen file was refused (not a PDF or image, or 20 MB or more); '' = no problem
+    const [fileProblem, setFileProblem] = useState<'' | 'type' | 'size'>('');
+    const tFileTypeProblem = useT('Only PDF files and images can be added to a patient.');
+    const tFileSizeProblem = useT('The file is too large: a patient file must be smaller than 20 MB.');
+
+    const handleFileChosen = (file: File | null) => {
+        const problem = file ? patientFileProblem(file) : '';
+        setFileProblem(problem);
+        setDocumentFile(problem ? null : file);
+    };
 
     // Problems Handling
     const [problems, setProblems] = useState<PatientProblem[]>(
@@ -347,8 +357,8 @@ const SessionOpening: React.FC<SessionOpeningProps> = ({ patient, initialData, o
                         <div className={styles.uploadButtonWrapper}>
                             <input
                                 type="file"
-                                accept={documentType === 'Image' ? 'image/*' : undefined}
-                                onChange={e => setDocumentFile(e.target.files?.[0] ?? null)}
+                                accept={documentType === 'Image' ? 'image/*' : 'application/pdf'}
+                                onChange={e => { handleFileChosen(e.target.files?.[0] ?? null); e.target.value = ''; }}
                                 id="session-doc-upload"
                                 className={styles.fileInput}
                             />
@@ -365,6 +375,11 @@ const SessionOpening: React.FC<SessionOpeningProps> = ({ patient, initialData, o
                             >
                                 <X size={14} /> <T>Clear</T>
                             </button>
+                        )}
+                        {fileProblem && (
+                            <p className={styles.fileError} role="alert">
+                                {fileProblem === 'type' ? tFileTypeProblem : tFileSizeProblem}
+                            </p>
                         )}
                     </div>
                 </section>

@@ -22,7 +22,7 @@ export { acceptUserTerms, logUserTermsDeclined } from "./users/acceptUserTerms.j
 export { setUserRole } from "./users/setUserRole.js";
 export { saveUserTermsFile, publishUserTerms } from "./users/userTermsAdmin.js";
 export { getMeasureUsage } from "./measures/getMeasureUsage.js";
-import { PATIENT_ROLES, requireActive } from "./users/access.js";
+import { PATIENT_ROLES, escapeHtml, requireActive } from "./users/access.js";
 import { Storage } from "@google-cloud/storage";
 
 // Initialize the external clients right below your imports
@@ -259,6 +259,9 @@ export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone
         treatmentId: doc.id,
         patientId: patientId,
         measures: measuresData, // Embedded array of objects
+        // The measures the patient must answer; the Firestore rule refuses completing the
+        // session without them (rules can't read the `required` flag inside `measures`).
+        requiredMeasureIds: measuresData.filter((m) => m.required).map((m) => m.id),
         status: "pending",
         language: preferredLang, // Store the caretaker's preference
         treatmentDate: treatment.createdTimestamp || admin.firestore.FieldValue.serverTimestamp(),
@@ -310,6 +313,53 @@ export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone
  * Fires when a feedback session is updated. If the status changes to 'completed',
  * it processes the data, saves it to measured_values, and updates the treatment document.
  */
+/** A measure as embedded in a feedback session by dailyFeedbackSweeper. */
+interface FeedbackSessionMeasure {
+  id: string;
+  type?: string;
+  compoundKind?: string | null;
+  min?: number | null;
+  max?: number | null;
+}
+
+/**
+ * Highest count per time unit for compound measures, as on the patient page
+ * (src/utils/measures/compound.ts TIME_UNITS; keep the two in step).
+ */
+const COMPOUND_MAX_COUNT: Record<string, { frequency: number; duration: number }> = {
+  second: { frequency: 59, duration: 59 },
+  minute: { frequency: 59, duration: 59 },
+  hour: { frequency: 59, duration: 23 },
+  day: { frequency: 23, duration: 6 },
+  week: { frequency: 6, duration: 4 },
+  month: { frequency: 4, duration: 11 },
+  year: { frequency: 11, duration: 1 },
+};
+
+/**
+ * True when a patient's answer is one the feedback page could have produced: a number within the
+ * measure's min–max, or for a compound measure a 0–10 score with a whole count 0 or more (up to
+ * the unit's limit) and a known time unit.
+ * @param {FeedbackSessionMeasure | undefined} m The measure, as stored in the session.
+ * @param {unknown} value The answer's value.
+ * @param {unknown} compound The compound part ({ count, unit }), if any.
+ * @return {boolean} Whether the answer is kept.
+ */
+const isValidFeedbackReading = (m: FeedbackSessionMeasure | undefined, value: unknown, compound: unknown): boolean => {
+  if (!m || typeof value !== "number" || !Number.isFinite(value)) return false;
+  const kind = m.compoundKind === "duration" ? "duration" : m.compoundKind === "frequency" ? "frequency" : null;
+  if (m.type === "compound" && kind) {
+    if (value < 0 || value > 10 || !compound || typeof compound !== "object") return false;
+    const { count, unit } = compound as { count?: unknown; unit?: unknown };
+    const limits = typeof unit === "string" ? COMPOUND_MAX_COUNT[unit] : undefined;
+    return !!limits && typeof count === "number" && Number.isInteger(count) && count >= 0 && count <= limits[kind];
+  }
+  if (compound !== undefined) return false;
+  if (typeof m.min === "number" && value < m.min) return false;
+  if (typeof m.max === "number" && value > m.max) return false;
+  return true;
+};
+
 export const onFeedbackSessionComplete = onDocumentUpdated("feedback_sessions/{sessionId}", async (event) => {
   const before = event.data?.before.data();
   const after = event.data?.after.data();
@@ -321,6 +371,15 @@ export const onFeedbackSessionComplete = onDocumentUpdated("feedback_sessions/{s
     const patientId = after.patientId;
     const treatmentId = after.treatmentId;
 
+    // The session's treatment must exist and belong to the session's patient (decided 18/12/2026).
+    // This function writes with full rights, so without this check a session naming another
+    // caretaker's treatment would change that treatment.
+    const treatmentSnap = treatmentId ? await db.collection("treatments").doc(String(treatmentId)).get() : null;
+    if (!patientId || !treatmentSnap?.exists || treatmentSnap.data()?.patientId !== patientId) {
+      logger.error(`Feedback session ${event.params.sessionId}: treatment ${treatmentId} does not belong to patient ${patientId}; nothing written.`);
+      return;
+    }
+
     // 1. Create a measured_values document
     const timestamp = Date.now();
     const readingId = `${patientId}_${timestamp}`;
@@ -331,7 +390,8 @@ export const onFeedbackSessionComplete = onDocumentUpdated("feedback_sessions/{s
     // Transform map to array of objects as expected by the frontend.
     // A response is a number (simple measure) or { value, compound } (compound measure: the
     // 0–10 score computed by the page plus the entered { count, unit }).
-    const readings = sessionMeasures.map((m: { id: string }) => {
+    // The page is public, so values not made by its own fields are dropped (and logged).
+    const readings = sessionMeasures.map((m: FeedbackSessionMeasure) => {
       const response = responses[m.id];
       if (response && typeof response === "object" && "value" in response) {
         const { value, compound } = response as { value: unknown; compound?: unknown };
@@ -341,7 +401,12 @@ export const onFeedbackSessionComplete = onDocumentUpdated("feedback_sessions/{s
         measureId: m.id,
         value: response,
       };
-    }).filter((r: { value: unknown }) => r.value !== undefined && r.value !== "");
+    }).filter((r: { measureId: string; value: unknown; compound?: unknown }, i: number) => {
+      if (r.value === undefined || r.value === "") return false;
+      if (isValidFeedbackReading(sessionMeasures[i], r.value, r.compound)) return true;
+      logger.warn(`Feedback session ${event.params.sessionId}: dropped an invalid value for measure ${r.measureId}`);
+      return false;
+    });
 
     const usedMeasureIds = readings.map((r: { measureId: string }) => r.measureId);
 
@@ -365,6 +430,40 @@ export const onFeedbackSessionComplete = onDocumentUpdated("feedback_sessions/{s
     logger.info(`Processed completed feedback session: ${event.params.sessionId}`);
   }
 });
+
+/**
+ * True when `url` is a Storage download link to a file under Patients/{patientId}/ in one of this
+ * project's buckets: the app's bucket (SOURCE_MEDIA_BUCKET) or the project's default bucket, where
+ * older files may be. In the emulator the Storage host is local.
+ * @param {string} url The link sent by the app.
+ * @param {string} patientId The patient the email is for.
+ * @return {boolean} Whether the link may be emailed to that patient.
+ */
+function isPatientFileLink(url: string, patientId: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const emulator = process.env.FUNCTIONS_EMULATOR === "true";
+  const hostOk = emulator ?
+    ["127.0.0.1", "localhost"].includes(parsed.hostname) :
+    parsed.protocol === "https:" && parsed.hostname === "firebasestorage.googleapis.com";
+  if (!hostOk) return false;
+
+  const projectId = process.env.GCLOUD_PROJECT || "";
+  const buckets = [process.env.SOURCE_MEDIA_BUCKET, `${projectId}.firebasestorage.app`, `${projectId}.appspot.com`]
+    .filter((b): b is string => !!b);
+  // The path keeps the file name encoded: /v0/b/<bucket>/o/Patients%2F<patientId>%2F<file>
+  const filePrefix = `/o/${encodeURIComponent(`Patients/${patientId}/`)}`;
+  const inBucket = emulator ?
+    // Local Storage emulator: its bucket name follows the local settings
+    /^\/v0\/b\/[^/]+\//.test(parsed.pathname) && parsed.pathname.includes(filePrefix) :
+    buckets.some((b) => parsed.pathname.startsWith(`/v0/b/${b}${filePrefix}`));
+  return inBucket &&
+    !decodeURIComponent(parsed.pathname).includes("..");
+}
 
 /**
  * 3. Callable: sendDocumentEmail
@@ -409,6 +508,14 @@ export const sendDocumentEmail = onCall({ enforceAppCheck: process.env.FUNCTIONS
         "permission-denied",
         "Only the patient's assigned caretaker can send documents."
       );
+    }
+
+    // The link must be a file in this patient's folder in the app's own Storage bucket
+    // (decided 18/12/2026): otherwise a caretaker account could send any link, e.g. a phishing
+    // page, to its patients from the app's sender address.
+    if (!isPatientFileLink(String(documentUrl), String(patientId))) {
+      logger.warn(`sendDocumentEmail: refused a link outside patient ${patientId}'s files (user ${caretakerId})`);
+      throw new HttpsError("invalid-argument", "The document link is not a file of this patient.");
     }
 
     const patientEmail = patientData.email;
@@ -721,7 +828,7 @@ export const sendMissingProblemEmail = onCall({ enforceAppCheck: process.env.FUN
   }
 
   const { problemName, patientId } = request.data;
-  if (!problemName || !patientId) {
+  if (!problemName || !patientId || typeof problemName !== "string" || typeof patientId !== "string" || problemName.length > 500) {
     throw new HttpsError("invalid-argument", "Missing problemName or patientId.");
   }
 
@@ -796,7 +903,7 @@ export const sendMissingProblemEmail = onCall({ enforceAppCheck: process.env.FUN
       await resend.emails.send({
         to: adminEmail,
         from: senderEmail,
-        subject: `[ACTION REQUIRED] New Problem Report: ${problemName}`,
+        subject: `[ACTION REQUIRED] New Problem Report: ${String(problemName).replace(/[\r\n]+/g, " ")}`,
         html: `
           <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: auto; border: 1px solid #eee; border-radius: 10px;">
             <h2 style="color: #2c3e50; border-bottom: 2px solid #3498db; padding-bottom: 10px;">Missing Problem Reported</h2>
@@ -805,29 +912,29 @@ export const sendMissingProblemEmail = onCall({ enforceAppCheck: process.env.FUN
             <table style="width: 100%; margin: 20px 0; border-collapse: collapse;">
               <tr>
                 <td style="padding: 10px; background: #f9f9f9; font-weight: bold; width: 30%;">Missing Problem:</td>
-                <td style="padding: 10px; background: #f9f9f9;">${problemName}</td>
+                <td style="padding: 10px; background: #f9f9f9;">${escapeHtml(String(problemName))}</td>
               </tr>
               <tr>
                 <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Caretaker:</td>
-                <td style="padding: 10px; border-bottom: 1px solid #eee;">${caretakerName}</td>
+                <td style="padding: 10px; border-bottom: 1px solid #eee;">${escapeHtml(String(caretakerName))}</td>
               </tr>
               <tr>
                 <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Contact Email:</td>
-                <td style="padding: 10px; border-bottom: 1px solid #eee;">${caretakerData.email || "N/A"}</td>
+                <td style="padding: 10px; border-bottom: 1px solid #eee;">${escapeHtml(String(caretakerData.email || "N/A"))}</td>
               </tr>
               <tr>
                 <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Contact Mobile:</td>
-                <td style="padding: 10px; border-bottom: 1px solid #eee;">${caretakerData.mobile || "N/A"}</td>
+                <td style="padding: 10px; border-bottom: 1px solid #eee;">${escapeHtml(String(caretakerData.mobile || "N/A"))}</td>
               </tr>
               <tr>
                 <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">Patient:</td>
-                <td style="padding: 10px; border-bottom: 1px solid #eee;">${patientName} (ID: ${patientId})</td>
+                <td style="padding: 10px; border-bottom: 1px solid #eee;">${escapeHtml(String(patientName))} (ID: ${escapeHtml(String(patientId))})</td>
               </tr>
             </table>
             
             <div style="margin-top: 30px; padding-top: 20px; border-top: 1px solid #eee; font-size: 12px; color: #777;">
               <p>This is an automated notification from your Apitherapy Management System.</p>
-              <p>Admin Email: ${adminEmail}</p>
+              <p>Admin Email: ${escapeHtml(adminEmail)}</p>
             </div>
           </div>
         `,
@@ -843,9 +950,14 @@ export const sendMissingProblemEmail = onCall({ enforceAppCheck: process.env.FUN
   }
 });
 
+/** translateText limits (decided 18/12/2026): strings per call, and the lowest per-string limit. */
+const TRANSLATE_MAX_STRINGS = 300;
+const TRANSLATE_MIN_MAX_LENGTH = 500;
+
 /**
  * 7. Callable: translateText
  * Proxy for Google Translate API to avoid exposing the Translate API Key on the frontend.
+ * Caretakers, admins and superadmins only; limited number and length of strings per call.
  */
 export const translateText = onCall({ enforceAppCheck: process.env.FUNCTIONS_EMULATOR !== "true" }, async (request) => {
   if (!request.auth) {
@@ -863,11 +975,23 @@ export const translateText = onCall({ enforceAppCheck: process.env.FUNCTIONS_EMU
     );
   }
 
-  if (!Array.isArray(q)) {
+  if (!Array.isArray(q) || !q.every((s) => typeof s === "string")) {
     throw new HttpsError(
       "invalid-argument",
       "Query (q) must be an array of strings."
     );
+  }
+  if (q.length > TRANSLATE_MAX_STRINGS) {
+    throw new HttpsError("invalid-argument", `At most ${TRANSLATE_MAX_STRINGS} strings per call.`);
+  }
+
+  // Learners may not use the translation service (decided 18/12/2026): the service is billed
+  // per character, and any Google account can register as a learner. Learners still see every
+  // translation already stored in cfg_translations. No User Terms check: the terms screen
+  // itself is translated.
+  const callerSnap = await db.collection("users").doc(request.auth.uid).get();
+  if (!PATIENT_ROLES.includes(callerSnap.data()?.role)) {
+    throw new HttpsError("permission-denied", "Your role does not allow the translation service.");
   }
 
   const effectiveSource = source || "en";
@@ -884,6 +1008,18 @@ export const translateText = onCall({ enforceAppCheck: process.env.FUNCTIONS_EMU
     }
     if (!supportedLanguages.includes(effectiveSource)) {
       throw new HttpsError("invalid-argument", `Unsupported source language: ${effectiveSource}.`);
+    }
+
+    // Longest allowed string: the longest English string already stored for this language
+    // (cfg_translations/ui_<target>, keys are the English strings), and at least
+    // TRANSLATE_MIN_MAX_LENGTH so that a new, somewhat longer string still translates.
+    const storedSnap = await db.collection("cfg_translations").doc(`ui_${target}`).get();
+    const longestStored = Object.keys(storedSnap.data() || {}).reduce((max, k) => Math.max(max, k.length), 0);
+    const maxLength = Math.max(TRANSLATE_MIN_MAX_LENGTH, longestStored);
+    const tooLong = (q as string[]).find((s) => s.length > maxLength);
+    if (tooLong !== undefined) {
+      logger.warn(`translateText: refused a string of ${tooLong.length} characters (limit ${maxLength}, user ${request.auth.uid})`);
+      throw new HttpsError("invalid-argument", `Each string may have at most ${maxLength} characters.`);
     }
 
     const secretsDoc = await db.collection("cfg_secrets").doc("main").get();

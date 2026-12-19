@@ -68,12 +68,19 @@ service cloud.firestore {
       return ['role', 'plan', 'termsVersion', 'termsAcceptedTimestamp', 'createdTimestamp'];
     }
 
+    // Fields that keep their value once set: true when the field was absent before (older records)
+    // or is unchanged by this write.
+    function keepsField(field) {
+      return !(field in resource.data) ||
+        (field in request.resource.data && request.resource.data[field] == resource.data[field]);
+    }
+
     match /users/{userId} {
+      // Own profile only; a superadmin, or an admin allowed to impersonate ("View as"), reads
+      // others (decided 17/12/2026). canImpersonate() includes superadmin.
       allow read: if isAuthenticated() && (
         request.auth.uid == userId ||
-        isSuperAdmin() ||
-        canImpersonate() ||
-        ( (isCaretaker() || isAdmin()) && (resource == null || resource.data.role != 'patient') )
+        canImpersonate()
       );
       // Users are created by the registerUser Cloud Function only (role learner, plan free).
       allow create: if false;
@@ -161,7 +168,15 @@ service cloud.firestore {
     match /patients/{patientId} {
       allow read: if isActiveCaretaker() && (resource == null || resource.data.get('caretakerId', null) == request.auth.uid || canImpersonate());
       allow create: if isActiveCaretaker() && request.resource.data.caretakerId == request.auth.uid;
-      allow update: if isActiveCaretaker() && resource.data.caretakerId == request.auth.uid;
+      // The owning caretaker edits the patient but cannot hand it to someone else. Moving a patient
+      // to another caretaker is for admins and superadmins only, and changes nothing else
+      // (decided 17/12/2026).
+      allow update: if isActiveCaretaker() && (
+        (resource.data.caretakerId == request.auth.uid &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['caretakerId'])) ||
+        (isAdmin() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['caretakerId', 'updatedTimestamp']))
+      );
       // Patients are never deleted (decided 2026-09-29): their medical data, documents, signatures
       // and appointments would be left unreachable. A rare removal is done by an admin in the console.
       allow delete: if false;
@@ -179,25 +194,50 @@ service cloud.firestore {
       allow write: if isPatientCaretaker(patientId);
     }
 
+    // Clinical records (questionnaire responses, treatments, measured values), decided 17/12/2026:
+    // - a record stays with its patient: patientId never changes (otherwise a caretaker could move
+    //   their own record onto another caretaker's patient);
+    // - clinical data is never deleted (a rare removal is done by an admin in the console).
+    function keepsPatient() {
+      return request.resource.data.patientId == resource.data.patientId;
+    }
+
     // 3. Questionnaire Responses (Multiple per patient)
     match /questionnaire_responses/{responseId} {
       allow read: if (resource == null && isActiveCaretaker()) || canReadPatientData(resource.data.patientId);
       allow create: if isPatientCaretaker(request.resource.data.patientId);
-      allow update, delete: if isPatientCaretaker(resource.data.patientId);
+      allow update: if isPatientCaretaker(resource.data.patientId) && keepsPatient();
+      allow delete: if false;
+    }
+
+    // Fields a treatment may still change once completed: the caretaker's post-treatment feedback
+    // (the patient's feedback is written by a Cloud Function).
+    function treatmentFeedbackFields() {
+      return ['patientFeedbackMeasureReadingId', 'patientFeedback', 'updatedTimestamp'];
     }
 
     // 4. Treatments (Multiple per patient)
+    // Who gave the treatment, when it was created and its number never change; a completed
+    // treatment changes only its feedback fields.
     match /treatments/{treatmentId} {
       allow read: if (resource == null && isActiveCaretaker()) || canReadPatientData(resource.data.patientId);
       allow create: if isPatientCaretaker(request.resource.data.patientId);
-      allow update, delete: if isPatientCaretaker(resource.data.patientId);
+      allow update: if isPatientCaretaker(resource.data.patientId) &&
+        keepsPatient() &&
+        keepsField('caretakerId') &&
+        keepsField('createdTimestamp') &&
+        keepsField('treatmentNumber') &&
+        (resource.data.get('status', '') != 'Completed' ||
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(treatmentFeedbackFields()));
+      allow delete: if false;
     }
 
     // 5. Measured Values (Multiple per patient)
     match /measured_values/{readingId} {
       allow read: if (resource == null && isActiveCaretaker()) || canReadPatientData(resource.data.patientId);
       allow create: if isPatientCaretaker(request.resource.data.patientId);
-      allow update, delete: if isPatientCaretaker(resource.data.patientId);
+      allow update: if isPatientCaretaker(resource.data.patientId) && keepsPatient();
+      allow delete: if false;
     }
 
     // 6. Appointments (Multiple per patient). No deletes: cancelling sets status 'cancelled'.
@@ -254,22 +294,43 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Activity log (decided 17/12/2026): an entry is in the signed-in user's own name and role,
+    // stamped with the server's time, with the fields auditLogService.logAction writes only.
+    // Entries are never changed or deleted.
+    function auditLogFields() {
+      return ['timestamp', 'userId', 'userRole', 'category', 'action', 'entityType', 'entityId',
+              'entityName', 'detail', 'patientId'];
+    }
+
     match /app_audit_log/{docId} {
       allow read: if isSuperAdmin();
-      allow create: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        request.resource.data.keys().hasOnly(auditLogFields()) &&
+        request.resource.data.keys().hasAll(['timestamp', 'userId', 'userRole', 'category', 'action', 'entityType', 'entityId']) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.timestamp == request.time &&
+        request.resource.data.userRole == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'caretaker');
       allow update, delete: if false;
     }
 
     match /feedback_sessions/{sessionId} {
       allow get: if true;
       allow list: if isAuthenticated() && canReadPatientData(resource.data.patientId);
-      allow create: if isPatientCaretaker(request.resource.data.patientId);
-      allow update: if (resource.data.status == 'pending'
+      // Sessions are created and deleted only by dailyFeedbackSweeper (server rights), and the
+      // app never writes them as a caretaker: a caretaker's own feedback goes straight to the
+      // treatment and measured_values. No create, other update or delete from browsers (decided
+      // 18/12/2026): a session names a treatment that onFeedbackSessionComplete then updates.
+      allow create: if false;
+      // The patient (no sign-in) completes a pending session once, and must answer every required
+      // measure (requiredMeasureIds, written by dailyFeedbackSweeper; absent in sessions created
+      // before 17/12/2026, which then require nothing).
+      allow update: if resource.data.status == 'pending'
                && request.resource.data.status == 'completed'
                && request.resource.data.diff(resource.data).affectedKeys()
-                  .hasOnly(['responses', 'status', 'completedAt', 'feedbackText', 'event']))
-               || isPatientCaretaker(resource.data.patientId);
-      allow delete: if isPatientCaretaker(resource.data.patientId);
+                  .hasOnly(['responses', 'status', 'completedAt', 'feedbackText', 'event'])
+               && request.resource.data.responses is map
+               && request.resource.data.responses.keys().hasAll(resource.data.get('requiredMeasureIds', []));
+      allow delete: if false;
     }
   }
 }

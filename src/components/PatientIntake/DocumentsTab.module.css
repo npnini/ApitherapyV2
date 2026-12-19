@@ -276,6 +276,13 @@
     min-width: 0;
 }
 
+/* A chosen file that can't be added (not a PDF or image, or too large) */
+.fileError {
+    margin: 0.375rem 0 0;
+    font-size: var(--font-size-sm, 0.875rem);
+    color: var(--color-error, #dc2626);
+}
+
 .uploadProgress {
     display: flex;
     align-items: center;

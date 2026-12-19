@@ -389,6 +389,13 @@
     display: none;
 }
 
+/* A chosen file that can't be added (not a PDF or image, or too large) */
+.fileError {
+    margin: 0;
+    font-size: var(--font-size-sm);
+    color: var(--color-error);
+}
+
 .btnUpload {
     display: inline-flex;
     align-items: center;

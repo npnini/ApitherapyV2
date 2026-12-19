@@ -32,6 +32,19 @@ export const uploadFile = async (file: File, folderPath: string, customFileName?
     return storageRef.fullPath;
 };
 
+/** Largest file allowed in a patient's folder (storage.rules refuses 20 MB and above). */
+export const PATIENT_FILE_MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Why a file can't be added to a patient's folder: 'type' (not a PDF or an image), 'size'
+ * (20 MB or more), or '' when it can. Mirrors storage.rules, so the caretaker is told before uploading.
+ */
+export const patientFileProblem = (file: File): '' | 'type' | 'size' => {
+    if (file.type !== 'application/pdf' && !file.type.startsWith('image/')) return 'type';
+    if (file.size >= PATIENT_FILE_MAX_BYTES) return 'size';
+    return '';
+};
+
 /**
  * Deletes a file from Firebase Storage.
  * @param pathOrUrl The storage path or public download URL of the file to delete.

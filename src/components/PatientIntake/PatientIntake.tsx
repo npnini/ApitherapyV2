@@ -11,7 +11,7 @@ import ConfirmationModal from '../ConfirmationModal';
 import ConsentTab, { ConsentTabHandle } from './ConsentTab';
 import InstructionsTab, { InstructionsTabHandle } from './InstructionsTab';
 import ProblemsTab, { ProblemsTabHandle } from './ProblemsTab';
-import { addMeasuredValueReading, saveTreatment, hasMeasuredValueReadings, getTreatmentCount, requestMissingProblem } from '../../firebase/patient';
+import { addMeasuredValueReading, saveTreatment, hasMeasuredValueReadings, getTreatmentCount, getNextTreatmentNumber, requestMissingProblem } from '../../firebase/patient';
 import { getQuestionnaire } from '../../firebase/questionnaire';
 import { Questionnaire } from '../../types/questionnaire';
 import { evaluateGroupVisibility } from '../../utils/questionnaireUtils';
@@ -321,12 +321,12 @@ const PatientIntake: React.FC<PatientIntakeProps> = ({
     useEffect(() => {
         if (initialViewState === 'sessionOpening' && !sessionOpeningData && patient.id) {
             setIsLoading(true);
-            getTreatmentCount(patient.id).then(count => {
+            getNextTreatmentNumber(patient.id).then(nextNumber => {
                 setSessionOpeningData({
                     patientReport: '',
                     preTreatmentVitals: {},
                     problems: patient.medicalRecord?.problems || [],
-                    treatmentNumber: count + 1
+                    treatmentNumber: nextNumber
                 });
                 setIsLoading(false);
             }).catch(err => {
@@ -682,8 +682,7 @@ const PatientIntake: React.FC<PatientIntakeProps> = ({
         let nextTreatmentNumber = 1;
         try {
             if (patient.id) {
-                const count = await getTreatmentCount(patient.id);
-                nextTreatmentNumber = count + 1;
+                nextTreatmentNumber = await getNextTreatmentNumber(patient.id);
             }
         } catch (err) {
             console.error("Error fetching treatment count:", err);
@@ -719,7 +718,9 @@ const PatientIntake: React.FC<PatientIntakeProps> = ({
         const count = await getTreatmentCount(patient.id);
 
         if (!generatedTreatmentId) {
-            treatmentNumber = count + 1;
+            // The next free number, not count + 1: a missing treatment would make count + 1
+            // name an existing one, and the save would then write over it.
+            treatmentNumber = await getNextTreatmentNumber(patient.id);
             generatedTreatmentId = `${patient.id}_${treatmentNumber}`;
         }
 
@@ -1022,8 +1023,11 @@ const PatientIntake: React.FC<PatientIntakeProps> = ({
             try {
                 // UX-1: Use sequence-based ID if new, or reuse existing if resuming
                 const count = await getTreatmentCount(patient.id);
-                const treatmentId = currentData.generatedTreatmentId || `${patient.id}_${count + 1}`;
-                const treatmentNumber = currentData.treatmentNumber || (count + 1);
+                const nextNumber = currentData.generatedTreatmentId ? 0 : await getNextTreatmentNumber(patient.id);
+                const treatmentId = currentData.generatedTreatmentId || `${patient.id}_${nextNumber}`;
+                const treatmentNumber = currentData.generatedTreatmentId
+                    ? (currentData.treatmentNumber || count + 1)
+                    : nextNumber;
 
                 const sensitivityThreshold = appConfig?.treatmentSettings?.initialSensitivityTestTreatments ?? 0;
 

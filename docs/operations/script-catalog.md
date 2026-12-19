@@ -66,6 +66,8 @@
 | `list-synced-users.js` | `scripts/diagnostics/list-synced-users.js` |
 | `peekData.cjs` | `scripts/diagnostics/peekData.cjs` |
 | `probe_config.cjs` | `scripts/diagnostics/probe_config.cjs` |
+| `negative-write-tests.console.js` | `scripts/diagnostics/negative-write-tests.console.js` (added 2026-12-18): not a Node script. Pasted into the browser console on **staging** while signed in as a test caretaker. It sends writes the app never sends straight to Google's API with the user's own token: moving a record to another patient, deleting clinical data, changing a completed treatment, reassigning a patient, reading another user's profile, a fake activity log entry, completing patient feedback without required measures, and uploading a text file to a patient. It prints GOOD (refused) or HOLE (allowed) for each, with positive controls. The ids of the test data are filled in at the top. Not for production: a hole would really change data. |
+| `probe-data-access.js` | `scripts/diagnostics/probe-data-access.js` (added 2026-12-17): read-only check of what an outsider can read. Tries to read one document from every Firestore collection and list one file from every Storage folder over Google's public HTTPS API: without sign-in, and, if `PROBE_ID_TOKEN` holds a user's ID token, as that user. Prints only allowed/refused and a 0/1 count, never contents. Uses no service account (that would bypass the rules). Reads the API key, project id and bucket from `.env.staging`, or `.env.production` with `--env=production`. The file's header explains how to copy a user's ID token from the browser. |
 
 ## Fixtures / mock data
 

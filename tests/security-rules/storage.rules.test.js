@@ -96,7 +96,8 @@ test('storage.rules: Patients/{patientId} ownership enforcement', async (t) => {
     await assertSucceeds(
       uploadBytes(
         ref(caretakerA.storage(), 'Patients/patientA/consent.pdf'),
-        Buffer.from('updated pdf bytes')
+        Buffer.from('updated pdf bytes'),
+        { contentType: 'application/pdf' }
       )
     );
   });
@@ -106,7 +107,8 @@ test('storage.rules: Patients/{patientId} ownership enforcement', async (t) => {
     await assertFails(
       uploadBytes(
         ref(caretakerB.storage(), 'Patients/patientA/consent.pdf'),
-        Buffer.from('malicious overwrite')
+        Buffer.from('malicious overwrite'),
+        { contentType: 'application/pdf' }
       )
     );
   });
@@ -123,11 +125,45 @@ test('storage.rules: Patients/{patientId} ownership enforcement', async (t) => {
       await assertFails(
         uploadBytes(
           ref(admin.storage(), 'Patients/patientA/consent.pdf'),
-          Buffer.from('admin should not be able to do this')
+          Buffer.from('admin should not be able to do this'),
+          { contentType: 'application/pdf' }
         )
       );
     }
   );
+});
+
+// Patient files: PDF or image only, under 20 MB (decided 17/12/2026).
+test('storage.rules: Patients/{patientId} file type and size', async (t) => {
+  await seedUsersAndPatient();
+  const caretakerA = () => testEnv.authenticatedContext('caretakerA-uid').storage();
+
+  await t.test('the owner can add an image', async () => {
+    await assertSucceeds(uploadBytes(ref(caretakerA(), 'Patients/patientA/photo.jpg'), Buffer.from('jpg'), { contentType: 'image/jpeg' }));
+  });
+
+  await t.test('the owner can add a PDF', async () => {
+    await assertSucceeds(uploadBytes(ref(caretakerA(), 'Patients/patientA/lab.pdf'), Buffer.from('%PDF'), { contentType: 'application/pdf' }));
+  });
+
+  await t.test('the owner cannot add a file that is not a PDF or an image', async () => {
+    await assertFails(uploadBytes(ref(caretakerA(), 'Patients/patientA/x.html'), Buffer.from('<script>'), { contentType: 'text/html' }));
+    await assertFails(uploadBytes(ref(caretakerA(), 'Patients/patientA/x.docx'), Buffer.from('doc'), {
+      contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    }));
+  });
+
+  await t.test('the owner cannot add a file of 20 MB or more', async () => {
+    await assertFails(uploadBytes(ref(caretakerA(), 'Patients/patientA/big.pdf'), Buffer.alloc(20 * 1024 * 1024), { contentType: 'application/pdf' }));
+  });
+
+  await t.test('the owner can delete a file', async () => {
+    await assertSucceeds(deleteObject(ref(caretakerA(), 'Patients/patientA/photo.jpg')));
+  });
+
+  await t.test('another caretaker cannot delete a file', async () => {
+    await assertFails(deleteObject(ref(testEnv.authenticatedContext('caretakerB-uid').storage(), 'Patients/patientA/lab.pdf')));
+  });
 });
 
 // User Terms PDFs (Functional Spec – Registration, Roles, Plans and User Terms §4, §10 test 8):
