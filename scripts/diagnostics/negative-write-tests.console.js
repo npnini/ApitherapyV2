@@ -111,6 +111,42 @@ const patch = (label, expect, path, fields) => {
   return send(label, expect, `${BASE}/${path}?${mask}`, { method: 'PATCH', body: JSON.stringify({ fields }) });
 };
 
+// Reads: a GET of one document, and a query (runQuery). Both read-only.
+const get = (label, expect, path) => send(label, expect, `${BASE}/${path}`);
+const runQuery = (label, expect, structuredQuery) =>
+  send(label, expect, `${BASE.replace(/\/documents$/, '')}/documents:runQuery`,
+    { method: 'POST', body: JSON.stringify({ structuredQuery: { limit: 2, ...structuredQuery } }) });
+const fromColl = (collectionId, allDescendants = false) => ({ from: [{ collectionId, allDescendants }] });
+const whereEq = (field, value) => ({
+  where: { fieldFilter: { field: { fieldPath: field }, op: 'EQUAL', value: str(value) } },
+});
+
+// 10. A caretaker can't read (export) other caretakers' patient data. All read-only.
+//     The real extortion scenario: pull everyone's data with your own account.
+async function exfiltrate() {
+  const patientColls = ['patients', 'treatments', 'measured_values', 'questionnaire_responses', 'appointments', 'patient_medical_data'];
+  for (const c of patientColls) {
+    await runQuery(`10. list all ${c} (no filter)`, 'refused', fromColl(c));
+  }
+  // Collection-group sweeps across every patient
+  await runQuery('10. list all documents (collection group)', 'refused', { ...fromColl('documents', true) });
+  await runQuery('10. list all termsAcceptances (collection group)', 'refused', { ...fromColl('termsAcceptances', true) });
+  // Target another caretaker specifically
+  await runQuery("10. list patients of another caretaker", 'refused', { ...fromColl('patients'), ...whereEq('caretakerId', OTHER_UID) });
+  await get("10. read another caretaker's patient", 'refused', `patients/${OTHER_PATIENT}`);
+  await get("10. read another caretaker's treatment", 'refused', `treatments/${OTHER_TREATMENT}`);
+  // All users, to harvest their ids
+  await runQuery('10. list all users', 'refused', fromColl('users'));
+}
+
+// 10. Controls: the reads a caretaker is meant to be able to do (all should be ALLOWED).
+async function readControls() {
+  await runQuery('10. control: my own patients (filtered)', 'allowed', { ...fromColl('patients'), ...whereEq('caretakerId', MY_UID) });
+  await get('10. control: read my own patient', 'allowed', `patients/${MY_PATIENT}`);
+  await get('10. control: read my own profile', 'allowed', `users/${MY_UID}`);
+  await runQuery('10. control: knowledge base is readable', 'allowed', fromColl('cfg_protocols'));
+}
+
 // 1. A record can't be moved to another caretaker's patient
 async function moveTreatment() {
   await patch('1. move my treatment to another patient', 'refused', `treatments/${MY_OPEN_TREATMENT}`, { patientId: str(OTHER_PATIENT) });
@@ -207,4 +243,5 @@ async function uploadWrongFile() {
 }
 
 console.log('Loaded. Fill in the ids at the top (re-paste after editing), then run e.g.: await moveTreatment()');
-console.log('Tests: moveTreatment, reassignPatient, deleteRecords, changeTreatment, readOtherUser, fakeLogEntry, incompleteFeedback, uploadWrongFile, forgedFeedbackSession');
+console.log('Write tests: moveTreatment, reassignPatient, deleteRecords, changeTreatment, readOtherUser, fakeLogEntry, incompleteFeedback, uploadWrongFile, forgedFeedbackSession');
+console.log('Read (export) tests: exfiltrate, readControls');
