@@ -14,9 +14,12 @@ export const registerUser = async (): Promise<{ created: boolean }> => {
     return result.data as { created: boolean };
 };
 
-/** F3: accepts the current User Terms version, in the language of the file shown. */
-export const acceptUserTerms = async (version: string, language: string): Promise<void> => {
-    await httpsCallable(functions, 'acceptUserTerms')({ version, language });
+/**
+ * F3: accepts the current User Terms version, in the language of the file shown, with the
+ * 2-Step Verification declaration (Terms of Use v0.4 §4.9; the function refuses without it).
+ */
+export const acceptUserTerms = async (version: string, language: string, mfaDeclared: boolean): Promise<void> => {
+    await httpsCallable(functions, 'acceptUserTerms')({ version, language, mfaDeclared });
 };
 
 /** F3: records a decline in the activity log; the caller then signs the user out. */

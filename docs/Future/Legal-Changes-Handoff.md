@@ -84,7 +84,18 @@ What changed:
   - body-model lighting;
   - points, point groups, protocols, measures, problems, questionnaires.
 
-### 3.4 Smaller fixes
+### 3.4 Terms of Use v0.4: two statements and fail closed (branch `terms-of-use-version-0.4`, 20/12/2026)
+v0.4 makes Google 2-Step Verification mandatory (§4.5, §4.8, §4.9, Annex B §4.3, Annex B-1, Annex D). It also defines the acceptance screen (§1.2, Annex C).
+- **Two statements, each with its own checkbox.** "I accept" is enabled only when both are ticked.
+  - The statements are fixed legal text per language in [termsStatements.ts](../../src/components/UserTerms/termsStatements.ts). They are not machine-translated, so they match the PDFs word for word (§1.3: the Hebrew version prevails).
+  - They contain no version number; the version shows in the screen header.
+  - **When Annex C changes, change this file with it.**
+- **Help link** under the 2-Step Verification statement: `myaccount.google.com/signinoptions/twosv`.
+- **`acceptUserTerms`** refuses without `mfaDeclared: true`. It stores `mfaDeclared: true` in `users/{uid}/termsAcceptances` and in the audit detail (Privacy Policy §2, Annex C).
+- **The screen says "Terms of Use"**, as the document does. The admin settings screen still says "User Terms".
+- **Fail closed:** if `cfg_app_config/userTerms` can't be read at sign-in, the app shows a "could not check" screen with Try again and Logout. It used to treat a failed read as "nothing published" and let the user in.
+
+### 3.5 Smaller fixes
 - Signed consent image grows with the text ([documentUtils.ts](../../src/utils/documentUtils.ts)).
 - App Check is off for callables in the emulator.
 - `rootDir` was added to `functions/tsconfig.json`.
@@ -111,6 +122,10 @@ What changed:
 4. **Update the spec** with §4.
 
 ## 6. Open questions and offers (not started)
+- **Terms of Use v0.4 §4.7 and View As (checked 20/12/2026):** only the superadmin has `canImpersonate`, and no admin has it, so the app matches §4.7.
+  - **Keep it that way:** setting `canImpersonate: true` on an admin would break §4.7.
+  - **Superadmin access** is limited "to fixing a fault" by the Terms only; the app doesn't enforce it.
+  - **Wording suggested to the user:** §2 defines "System Administrator" to include the Developer as super-administrator, while §4.7 says the System Administrator has no access.
 - **Lawyer:** is notice plus continued use enough when the User Terms (including the privacy policy and DPA) change, or is explicit acceptance of each version required? The current build requires acceptance (with the grace). Don't publish terms in production before the answer and the final PDFs.
 - **Activity-log gap check (work plan step 10):** a gap table was written but not saved. Main gaps:
   - Sign-in, list views, effectiveness analysis, export and print are not logged.

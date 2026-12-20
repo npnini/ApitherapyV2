@@ -6,6 +6,7 @@ import { AppUser } from '../../types/user';
 import { UserTermsConfig } from '../../types/userTerms';
 import { acceptUserTerms, logUserTermsDeclined, callableErrorMessage } from '../../services/userService';
 import { logger } from '../../utils/logger';
+import { getTermsStatements, TWO_STEP_VERIFICATION_SETTINGS_URL } from './termsStatements';
 import styles from './UserTermsAcceptance.module.css';
 
 interface UserTermsAcceptanceProps {
@@ -22,8 +23,10 @@ const LANGUAGE_NAMES: Record<string, string> = { he: 'עברית', en: 'English'
 /**
  * F3 – User Terms acceptance screen (Functional Spec – Registration, Roles, Plans and User Terms, §4, §6).
  * Shows the current version's PDF in the user's language (with a switch to the other languages and a
- * download link). Accept is enabled only after the checkbox is ticked. Decline signs the user out.
- * No other screen is reachable until the current version is accepted.
+ * download link). Two statements, each with its own checkbox (Terms of Use v0.4, Annex C): agreement,
+ * and the 2-Step Verification declaration. Accept is enabled only after both are ticked. Decline signs
+ * the user out. No other screen is reachable until the current version is accepted.
+ * The statements are fixed legal text per language (termsStatements.ts), not machine-translated.
  */
 const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsConfig, onAccepted, onDeclined }) => {
     const { language, direction } = useTranslationContext();
@@ -38,11 +41,13 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
     const [fileUrl, setFileUrl] = useState<string | null>(null);
     const [loadError, setLoadError] = useState(false);
     const [checked, setChecked] = useState(false);
+    const [mfaChecked, setMfaChecked] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const statements = getTermsStatements(language);
 
-    const tAcceptFailed = useT('Your acceptance could not be saved. Please try again.');
-    const tDocumentTitle = useT('User Terms');
+    const tAcceptFailed = useT('Your acceptance of the Terms of Use could not be saved. Please try again.');
+    const tDocumentTitle = useT('Terms of Use');
 
     // Follow the app language when it changes and a file exists in it
     useEffect(() => {
@@ -65,11 +70,11 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
     }, [fileLang, files]);
 
     const handleAccept = async () => {
-        if (!checked || busy) return;
+        if (!checked || !mfaChecked || busy) return;
         setBusy(true);
         setError(null);
         try {
-            await acceptUserTerms(version, fileLang);
+            await acceptUserTerms(version, fileLang, true);
             await onAccepted();
         } catch (err) {
             logger.error('User Terms acceptance failed:', err);
@@ -97,7 +102,7 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
                 <div className={styles.header}>
                     <div className={styles.titleRow}>
                         <div className={styles.title}>
-                            <h1><T>User Terms</T></h1>
+                            <h1><T>Terms of Use</T></h1>
                             <span className={styles.version}><T>Version</T> {version}</span>
                         </div>
                         <div className={styles.tools}>
@@ -118,13 +123,13 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
                             )}
                             {fileUrl && (
                                 <a href={fileUrl} target="_blank" rel="noopener noreferrer" download className="text-sm underline text-blue-700">
-                                    <T>Download the User Terms (PDF)</T>
+                                    <T>Download the Terms of Use (PDF)</T>
                                 </a>
                             )}
                         </div>
                     </div>
                     <p className={styles.intro}>
-                        <T>To use the app, please read and accept the User Terms.</T>
+                        <T>To use the app, please read and accept the Terms of Use.</T>
                     </p>
                 </div>
 
@@ -133,30 +138,51 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
                         <iframe src={fileUrl} title={tDocumentTitle} />
                     ) : (
                         <div className="w-full h-full flex items-center justify-center text-gray-600 p-4 text-center">
-                            {loadError ? <T>The User Terms document could not be loaded. Please try again later.</T> : <T>Loading...</T>}
+                            {loadError ? <T>The Terms of Use document could not be loaded. Please try again later.</T> : <T>Loading...</T>}
                         </div>
                     )}
                 </div>
 
                 <div className={styles.footer}>
                     {error && <p className="text-sm text-red-700 w-full" role="alert">{error}</p>}
-                    <label className={styles.consent}>
-                        <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={e => setChecked(e.target.checked)}
-                            disabled={busy}
-                        />
-                        <span><T>I have read and accept the User Terms, including the Privacy Policy and the Data Processing Agreement.</T></span>
-                    </label>
+                    <div className={styles.statements}>
+                        <label className={styles.consent}>
+                            <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={e => setChecked(e.target.checked)}
+                                disabled={busy}
+                            />
+                            <span>{statements.agree}</span>
+                        </label>
+                        <div>
+                            <label className={styles.consent}>
+                                <input
+                                    type="checkbox"
+                                    checked={mfaChecked}
+                                    onChange={e => setMfaChecked(e.target.checked)}
+                                    disabled={busy}
+                                />
+                                <span>{statements.twoStepVerification}</span>
+                            </label>
+                            <a
+                                href={TWO_STEP_VERIFICATION_SETTINGS_URL}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`${styles.helpLink} underline text-blue-700`}
+                            >
+                                <T>Open your Google 2-Step Verification settings</T>
+                            </a>
+                        </div>
+                    </div>
                     <div className={styles.buttons}>
                         <button
                             type="button"
                             onClick={handleAccept}
-                            disabled={!checked || busy || !fileUrl}
+                            disabled={!checked || !mfaChecked || busy || !fileUrl}
                             className={`${styles.button} ${styles.acceptButton}`}
                         >
-                            <T>Accept</T>
+                            <T>I accept</T>
                         </button>
                         <button
                             type="button"

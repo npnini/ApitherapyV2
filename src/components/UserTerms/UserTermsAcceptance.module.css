@@ -1,6 +1,6 @@
 /*
  * User Terms acceptance page (F3). The page is exactly one screen high: the header and the
- * footer (checkbox + Accept / Decline) never scroll away; only the document area in the middle
+ * footer (two statements + Accept / Decline) never scroll away; only the document area in the middle
  * takes the remaining height and scrolls inside the PDF viewer.
  * 100dvh follows the visible area on phones (address bar shown or hidden); 100vh is the fallback.
  */
@@ -102,6 +102,21 @@
     padding-top: 12px;
 }
 
+/* The two statements (Annex C), one under the other */
+.statements {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* Help link under the 2-Step Verification statement, aligned with its text (past the checkbox) */
+.helpLink {
+    display: inline-block;
+    margin-inline-start: 26px;
+    margin-top: 2px;
+    font-size: 0.875rem;
+}
+
 .consent {
     display: flex;
     align-items: flex-start;
@@ -161,7 +176,7 @@
     .button { flex: 1 1 0; padding: 8px 10px; }
 }
 
-/* Short screens (phone landscape): compact header, checkbox and buttons on one row,
+/* Short screens (phone landscape): compact header, statements and buttons on one row,
    so the document keeps as much height as possible */
 @media (max-height: 500px) {
     .page { padding: 6px; }
@@ -175,7 +190,9 @@
         gap: 12px;
         padding-top: 6px;
     }
-    .consent { flex: 1 1 auto; font-size: 0.8125rem; }
+    .statements { flex: 1 1 auto; gap: 4px; }
+    .consent { font-size: 0.8125rem; }
+    .helpLink { font-size: 0.75rem; margin-top: 0; }
     .consent input { margin-top: 2px; }
     .buttons { flex-wrap: nowrap; flex-shrink: 0; gap: 8px; }
     .button { min-height: 40px; padding: 6px 14px; }

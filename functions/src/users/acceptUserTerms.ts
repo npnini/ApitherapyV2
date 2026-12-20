@@ -5,6 +5,10 @@
  * never changed) and updates termsVersion / termsAcceptedTimestamp on the user document
  * (current status). Only the current published version can be accepted, in a language that
  * has a file in that version.
+ *
+ * Terms of Use v0.4 (§4.9, Annex C): acceptance requires the user's declaration that 2-Step
+ * Verification is enabled on his Google account. The App does not verify it; the declaration is
+ * stored with the acceptance record as evidence (Privacy Policy §2).
  */
 
 import { onCall, HttpsError } from "firebase-functions/v2/https";
@@ -20,6 +24,9 @@ export const acceptUserTerms = onCall(CALLABLE_OPTIONS, async (request) => {
   const language = String(request.data?.language || "");
   if (!version || !language) {
     throw new HttpsError("invalid-argument", "Missing version or language.");
+  }
+  if (request.data?.mfaDeclared !== true) {
+    throw new HttpsError("invalid-argument", "The two-step verification declaration is required.");
   }
 
   const db = getFirestore();
@@ -42,6 +49,7 @@ export const acceptUserTerms = onCall(CALLABLE_OPTIONS, async (request) => {
     tx.create(userRef.collection("termsAcceptances").doc(), {
       version,
       language,
+      mfaDeclared: true,
       acceptedTimestamp: FieldValue.serverTimestamp(),
     });
     tx.update(userRef, {
@@ -52,7 +60,7 @@ export const acceptUserTerms = onCall(CALLABLE_OPTIONS, async (request) => {
     return String(userSnap.data()?.role || "");
   });
 
-  await writeAudit({ actorId: uid, actorRole: role, action: "termsAccepted", entityType: "userTerms", entityId: version, detail: `language ${language}` });
+  await writeAudit({ actorId: uid, actorRole: role, action: "termsAccepted", entityType: "userTerms", entityId: version, detail: `language ${language}, two-step verification declared` });
   return { success: true };
 });
 

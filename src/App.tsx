@@ -73,6 +73,10 @@ const AppInner: React.FC = () => {
     const [appUser, setAppUser] = useState<AppUser | null>(null);
     // cfg_app_config/userTerms (spec §4–5), loaded at sign-in; null until loaded.
     const [userTermsCfg, setUserTermsCfg] = useState<UserTermsConfig | null>(null);
+    // True when the User Terms config could not be read at sign-in. The app stays closed (fail closed)
+    // until a retry succeeds; a failed read is never treated as "no version published".
+    const [userTermsLoadFailed, setUserTermsLoadFailed] = useState(false);
+    const [userTermsRetrying, setUserTermsRetrying] = useState(false);
     // True when this sign-in created the user record: the profile form follows User Terms acceptance.
     const [isNewRegistration, setIsNewRegistration] = useState(false);
     const [patients, setPatients] = useState<JoinedPatientData[]>([]);
@@ -172,6 +176,20 @@ const AppInner: React.FC = () => {
         if (!user) return;
         const snap = await getDoc(doc(db, 'users', user.uid));
         if (snap.exists()) setAppUser({ uid: user.uid, ...snap.data() } as AppUser);
+    };
+
+    /** Reads the User Terms config again after it could not be read at sign-in. */
+    const retryUserTermsConfig = async () => {
+        setUserTermsRetrying(true);
+        try {
+            const cfg = await getUserTermsConfig();
+            setUserTermsCfg(cfg);
+            setUserTermsLoadFailed(false);
+        } catch (err) {
+            logger.error("User Terms config fetch failed (retry):", err);
+        } finally {
+            setUserTermsRetrying(false);
+        }
     };
 
     // Patient list in two steps, so the first page shows as soon as the patients' names arrive:
@@ -288,16 +306,19 @@ const AppInner: React.FC = () => {
                 const configRead = getDoc(doc(db, 'cfg_app_config', 'main'));
                 configRead.catch(() => { /* handled where it is awaited (app config effect) */ });
                 appConfigPrefetchRef.current = configRead;
+                // Fail closed: a failed read returns null, which keeps every screen closed.
                 const termsRead = getUserTermsConfig().catch(err => {
                     logger.error("User Terms config fetch failed:", err);
-                    return {} as UserTermsConfig;
+                    return null;
                 });
                 const [appUserData, termsCfg] = await Promise.all([fetchUserData(user), termsRead]);
                 setUserTermsCfg(termsCfg);
+                setUserTermsLoadFailed(termsCfg === null);
                 setAppUser(appUserData);
             } else {
                 setAppUser(null);
                 setUserTermsCfg(null);
+                setUserTermsLoadFailed(false);
                 setIsNewRegistration(false);
                 setPatients([]);
             }
@@ -719,8 +740,22 @@ const AppInner: React.FC = () => {
 
         if (!authReady) return <div className="flex justify-center items-center h-screen"><div><T>Initializing...</T></div></div>;
         if (!appUser) return <Login />;
+        // The User Terms config could not be read: acceptance cannot be checked, so no screen opens.
+        if (userTermsLoadFailed || userTermsCfg === null) {
+            return (
+                <div className="flex justify-center items-center h-screen p-4">
+                    <div className="max-w-md text-center space-y-4">
+                        <p className="text-gray-800"><T>The app could not check whether you have accepted the Terms of Use. Please check your internet connection and try again.</T></p>
+                        <div className="flex justify-center gap-3">
+                            <button type="button" onClick={retryUserTermsConfig} disabled={userTermsRetrying} className="px-4 py-2 rounded bg-amber-500 text-white disabled:opacity-50"><T>Try again</T></button>
+                            <button type="button" onClick={handleLogout} disabled={userTermsRetrying} className="px-4 py-2 rounded border border-gray-300 bg-white text-gray-800 disabled:opacity-50"><T>Logout</T></button>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
         // F3: until the current User Terms are accepted, no other screen is reachable.
-        if (userTermsCfg !== null && !termsAccepted) {
+        if (!termsAccepted) {
             return <UserTermsAcceptance user={appUser} termsConfig={userTermsCfg} onAccepted={reloadAppUser} onDeclined={handleLogout} />;
         }
         if (isLoading && currentView === 'dashboard') return <LoadingState fullPage rows={5} label={<T>Loading Patient Data...</T>} />;
@@ -753,32 +788,32 @@ const AppInner: React.FC = () => {
         const homeSplit = homeSplitAvailable && appUser.homeLayout === 'todayAndPatients';
 
         const sidebarEl = (
-                <Sidebar
-                    user={appUser}
-                    onLogout={handleLogout}
-                    onAdminClick={handleAdminClick}
-                    onPointsAdminClick={handlePointsAdminClick}
-                    onPointGroupsAdminClick={handlePointGroupsAdminClick}
-                    onBodyModelAdminClick={handleBodyModelAdminClick}
-                    onPointSideAnalysisClick={handlePointSideAnalysisClick}
-                    onUserDetailsClick={handleUserDetailsClick}
-                    onPatientsClick={handleBackToDashboard}
-                    onTodayClick={handleTodayClick}
-                    onCalendarClick={handleCalendarClick}
-                    onKnowledgeClick={handleKnowledgeClick}
-                    knowledgeEnabled={knowledgeEnabled}
-                    todayAppointments={todayAppointments.appointments}
-                    onDataAnalysisClick={handleDataAnalysisClick}
-                    onAppSettingsClick={handleAppSettingsClick}
-                    onMeasuresAdminClick={handleMeasuresAdminClick}
-                    onProblemsAdminClick={handleProblemsAdminClick}
-                    onQuestionnaireAdminClick={handleQuestionnaireAdminClick}
-                    onUserManagementClick={() => setCurrentView('admin_users')}
-                    onActivityLogClick={handleActivityLogClick}
-                    viewAsCaretakerId={viewAsCaretakerId}
-                    onViewAsCaretakerChange={setViewAsCaretakerId}
-                    activeView={isSettingsModalOpen ? 'app_settings' : todayUnderIntake ? 'appointments_today' : isDashboardView ? 'patients' : currentView}
-                />
+            <Sidebar
+                user={appUser}
+                onLogout={handleLogout}
+                onAdminClick={handleAdminClick}
+                onPointsAdminClick={handlePointsAdminClick}
+                onPointGroupsAdminClick={handlePointGroupsAdminClick}
+                onBodyModelAdminClick={handleBodyModelAdminClick}
+                onPointSideAnalysisClick={handlePointSideAnalysisClick}
+                onUserDetailsClick={handleUserDetailsClick}
+                onPatientsClick={handleBackToDashboard}
+                onTodayClick={handleTodayClick}
+                onCalendarClick={handleCalendarClick}
+                onKnowledgeClick={handleKnowledgeClick}
+                knowledgeEnabled={knowledgeEnabled}
+                todayAppointments={todayAppointments.appointments}
+                onDataAnalysisClick={handleDataAnalysisClick}
+                onAppSettingsClick={handleAppSettingsClick}
+                onMeasuresAdminClick={handleMeasuresAdminClick}
+                onProblemsAdminClick={handleProblemsAdminClick}
+                onQuestionnaireAdminClick={handleQuestionnaireAdminClick}
+                onUserManagementClick={() => setCurrentView('admin_users')}
+                onActivityLogClick={handleActivityLogClick}
+                viewAsCaretakerId={viewAsCaretakerId}
+                onViewAsCaretakerChange={setViewAsCaretakerId}
+                activeView={isSettingsModalOpen ? 'app_settings' : todayUnderIntake ? 'appointments_today' : isDashboardView ? 'patients' : currentView}
+            />
         );
 
         return (
@@ -789,112 +824,112 @@ const AppInner: React.FC = () => {
                 <main className={`flex-grow min-w-0 p-4 md:p-8 overflow-y-auto${isCompactNav ? ' min-h-0' : ''}`}>
                     {/* A screen opened for the first time loads its code: the sidebar stays, the page shows a loader */}
                     <Suspense fallback={<LoadingState rows={5} label={<T>Loading...</T>} />}>
-                    {
-                        isDashboardView ?
-                            patientsDashboardEl
-                            : currentView === 'user_details' && effectiveUser ?
-                                <Modal isOpen={true} onClose={() => setCurrentView('dashboard')} title={tMyProfile} icon={UserIcon} isFlex>
-                                    <UserDetails user={effectiveUser} onSave={handleSaveUser} onBack={() => setCurrentView('dashboard')} fixedActions />
-                                </Modal>
-                                : currentView === 'onboarding_test' ?
-                                    <UserDetails user={appUser} onSave={handleSaveUser} isOnboarding={true} onBack={() => { }} />
-                                    : currentView === 'admin_protocols' ?
-                                        <ProtocolAdmin />
-                                        : currentView === 'admin_points' ?
-                                            <PointsAdmin />
-                                            : currentView === 'admin_point_groups' ?
-                                                <PointGroupAdmin />
-                                            : currentView === 'admin_body_model' ?
-                                                <BodyModelTuner />
-                                            : currentView === 'point_side_analysis' ?
-                                                <PointSideAnalysis />
-                                            : currentView === 'admin_measures' ?
-                                                <MeasureAdmin />
-                                                : currentView === 'admin_problems' ?
-                                                    <ProblemAdmin />
-                                                    : currentView === 'admin_questionnaires' ?
-                                                        <QuestionnaireAdmin />
-                                                        : currentView === 'admin_users' ?
-                                                            <UserManagement />
-                                                            : currentView === 'activity_log' ?
-                                                                <ActivityLog />
-                                                                : currentView === 'data_analysis' && effectiveUser ?
-                                                                <Modal isOpen={true} onClose={() => setCurrentView('dashboard')} title={tTreatmentEffectiveness} icon={BarChart2} isFlex={true}>
-                                                                    <TreatmentEffectiveness user={effectiveUser} onPatientClick={handlePatientClick} />
-                                                                </Modal>
-                                                                : (currentView === 'appointments_today' || todayUnderIntake) ?
-                                                                    homeSplit
-                                                                        ? <SplitLayout
-                                                                            storageKey="homeSplitRatio"
-                                                                            defaultRatio={42}
-                                                                            minRatio={30}
-                                                                            maxRatio={60}
-                                                                            startLabel={tTodayPaneLabel}
-                                                                            endLabel={tPatientsPaneLabel}
-                                                                            start={<div className="p-1">{todayEl}</div>}
-                                                                            end={<div className="p-1">{patientsDashboardEl}</div>}
-                                                                        />
-                                                                        : todayEl
-                                                                : currentView === 'appointments_calendar' ?
-                                                                    // Wait for the viewed caretaker's profile under "View As" (their working hours).
-                                                                    (viewAsCaretakerId && !impersonatedUser)
-                                                                        ? <LoadingState rows={3} label={<T>Loading...</T>} />
-                                                                        : <CalendarPage
-                                                                            caretaker={effectiveUser}
-                                                                            actor={appUser}
-                                                                            appConfig={appConfig}
-                                                                            patients={patients.filter(p => p.id).map(p => ({ id: p.id as string, fullName: p.fullName, mobile: p.mobile, identityNumber: p.identityNumber, email: p.email }))}
-                                                                            readOnly={!!viewAsCaretakerId && viewAsCaretakerId !== appUser.uid}
-                                                                            initialDate={calendarFocusDate}
-                                                                            onBackToPatient={calendarReturnPatient ? handleBackToPatient : undefined}
-                                                                            backToPatientName={calendarReturnPatient?.fullName}
-                                                                        />
-                                                                : currentView === 'knowledge' && knowledgeEnabled ?
-                                                                    <KnowledgePage key={knowledgeKey} appConfig={appConfig} />
-                                                                : null
-                    }
+                        {
+                            isDashboardView ?
+                                patientsDashboardEl
+                                : currentView === 'user_details' && effectiveUser ?
+                                    <Modal isOpen={true} onClose={() => setCurrentView('dashboard')} title={tMyProfile} icon={UserIcon} isFlex>
+                                        <UserDetails user={effectiveUser} onSave={handleSaveUser} onBack={() => setCurrentView('dashboard')} fixedActions />
+                                    </Modal>
+                                    : currentView === 'onboarding_test' ?
+                                        <UserDetails user={appUser} onSave={handleSaveUser} isOnboarding={true} onBack={() => { }} />
+                                        : currentView === 'admin_protocols' ?
+                                            <ProtocolAdmin />
+                                            : currentView === 'admin_points' ?
+                                                <PointsAdmin />
+                                                : currentView === 'admin_point_groups' ?
+                                                    <PointGroupAdmin />
+                                                    : currentView === 'admin_body_model' ?
+                                                        <BodyModelTuner />
+                                                        : currentView === 'point_side_analysis' ?
+                                                            <PointSideAnalysis />
+                                                            : currentView === 'admin_measures' ?
+                                                                <MeasureAdmin />
+                                                                : currentView === 'admin_problems' ?
+                                                                    <ProblemAdmin />
+                                                                    : currentView === 'admin_questionnaires' ?
+                                                                        <QuestionnaireAdmin />
+                                                                        : currentView === 'admin_users' ?
+                                                                            <UserManagement />
+                                                                            : currentView === 'activity_log' ?
+                                                                                <ActivityLog />
+                                                                                : currentView === 'data_analysis' && effectiveUser ?
+                                                                                    <Modal isOpen={true} onClose={() => setCurrentView('dashboard')} title={tTreatmentEffectiveness} icon={BarChart2} isFlex={true}>
+                                                                                        <TreatmentEffectiveness user={effectiveUser} onPatientClick={handlePatientClick} />
+                                                                                    </Modal>
+                                                                                    : (currentView === 'appointments_today' || todayUnderIntake) ?
+                                                                                        homeSplit
+                                                                                            ? <SplitLayout
+                                                                                                storageKey="homeSplitRatio"
+                                                                                                defaultRatio={42}
+                                                                                                minRatio={30}
+                                                                                                maxRatio={60}
+                                                                                                startLabel={tTodayPaneLabel}
+                                                                                                endLabel={tPatientsPaneLabel}
+                                                                                                start={<div className="p-1">{todayEl}</div>}
+                                                                                                end={<div className="p-1">{patientsDashboardEl}</div>}
+                                                                                            />
+                                                                                            : todayEl
+                                                                                        : currentView === 'appointments_calendar' ?
+                                                                                            // Wait for the viewed caretaker's profile under "View As" (their working hours).
+                                                                                            (viewAsCaretakerId && !impersonatedUser)
+                                                                                                ? <LoadingState rows={3} label={<T>Loading...</T>} />
+                                                                                                : <CalendarPage
+                                                                                                    caretaker={effectiveUser}
+                                                                                                    actor={appUser}
+                                                                                                    appConfig={appConfig}
+                                                                                                    patients={patients.filter(p => p.id).map(p => ({ id: p.id as string, fullName: p.fullName, mobile: p.mobile, identityNumber: p.identityNumber, email: p.email }))}
+                                                                                                    readOnly={!!viewAsCaretakerId && viewAsCaretakerId !== appUser.uid}
+                                                                                                    initialDate={calendarFocusDate}
+                                                                                                    onBackToPatient={calendarReturnPatient ? handleBackToPatient : undefined}
+                                                                                                    backToPatientName={calendarReturnPatient?.fullName}
+                                                                                                />
+                                                                                            : currentView === 'knowledge' && knowledgeEnabled ?
+                                                                                                <KnowledgePage key={knowledgeKey} appConfig={appConfig} />
+                                                                                                : null
+                        }
 
-                    {currentView === 'patient_intake' && selectedPatient && appUser &&
-                        <PatientIntake
-                            patient={selectedPatient}
-                            user={appUser}
-                            onSave={handleSavePatient}
-                            onClose={handleCloseIntake}
-                            saveStatus={saveStatus}
-                            errorMessage={errorMessage}
-                            onUpdate={(patientData) => handleSavePatient(patientData, false)}
-                            initialViewState={intakeInitialViewState}
-                            initialTab={intakeInitialTab}
-                            onTreatmentComplete={() => fetchInitialData(appUser, viewAsCaretakerId || undefined)}
-                            onOpenCalendar={handleOpenCalendarFromPatient}
+                        {currentView === 'patient_intake' && selectedPatient && appUser &&
+                            <PatientIntake
+                                patient={selectedPatient}
+                                user={appUser}
+                                onSave={handleSavePatient}
+                                onClose={handleCloseIntake}
+                                saveStatus={saveStatus}
+                                errorMessage={errorMessage}
+                                onUpdate={(patientData) => handleSavePatient(patientData, false)}
+                                initialViewState={intakeInitialViewState}
+                                initialTab={intakeInitialTab}
+                                onTreatmentComplete={() => fetchInitialData(appUser, viewAsCaretakerId || undefined)}
+                                onOpenCalendar={handleOpenCalendarFromPatient}
+                            />
+                        }
+
+                        {/* Second treatment today (Appointments Step 6): warn, never block. Same text as in the intake. */}
+                        <ConfirmationModal
+                            isOpen={!!sameDayStartPatient}
+                            title={<T>Treatment already recorded today</T>}
+                            message={<T>This patient already had a treatment today. Start another one?</T>}
+                            confirmLabel={<T>Start another treatment</T>}
+                            onConfirm={() => {
+                                const p = sameDayStartPatient;
+                                setSameDayStartPatient(null);
+                                if (p) handleStartTreatmentFlow(p, true);
+                            }}
+                            onCancel={() => setSameDayStartPatient(null)}
+                            showCancelButton
                         />
-                    }
 
-                    {/* Second treatment today (Appointments Step 6): warn, never block. Same text as in the intake. */}
-                    <ConfirmationModal
-                        isOpen={!!sameDayStartPatient}
-                        title={<T>Treatment already recorded today</T>}
-                        message={<T>This patient already had a treatment today. Start another one?</T>}
-                        confirmLabel={<T>Start another treatment</T>}
-                        onConfirm={() => {
-                            const p = sameDayStartPatient;
-                            setSameDayStartPatient(null);
-                            if (p) handleStartTreatmentFlow(p, true);
-                        }}
-                        onCancel={() => setSameDayStartPatient(null)}
-                        showCancelButton
-                    />
-
-                    {appUser && isSettingsModalOpen && (
-                        <Modal
-                            isOpen={isSettingsModalOpen}
-                            onClose={() => setIsSettingsModalOpen(false)}
-                            title={tAppSettings}
-                            icon={Settings}
-                        >
-                            <ApplicationSettings user={appUser} onClose={() => setIsSettingsModalOpen(false)} />
-                        </Modal>
-                    )}
+                        {appUser && isSettingsModalOpen && (
+                            <Modal
+                                isOpen={isSettingsModalOpen}
+                                onClose={() => setIsSettingsModalOpen(false)}
+                                title={tAppSettings}
+                                icon={Settings}
+                            >
+                                <ApplicationSettings user={appUser} onClose={() => setIsSettingsModalOpen(false)} />
+                            </Modal>
+                        )}
                     </Suspense>
 
                 </main>
