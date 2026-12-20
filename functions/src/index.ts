@@ -41,48 +41,6 @@ const BQ_DATASET = process.env.FUNCTIONS_EMULATOR
     : "apitherapy_clinical_analytics_stage");
 
 /**
- * Returns the UTC instant corresponding to local midnight in `timeZone`,
- * `daysAgo` days before today. Used to compute "yesterday"/"today" boundaries
- * that match a specific region's calendar day rather than the UTC calendar day.
- *
- * TODO: once treatments carry a caretaker address, derive `timeZone` per-caretaker
- * (country + city) instead of hardcoding "Asia/Jerusalem" at the call site.
- */
-function getStartOfDayUtc(timeZone: string, daysAgo = 0): Date {
-  // Fixed locale so parts are always Gregorian/Latin-digit, regardless of the
-  // runtime's default locale; picked by `type` below so its formatting is irrelevant.
-  const locale = "en-US";
-  const probe = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
-
-  const dateParts = new Intl.DateTimeFormat(locale, {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(probe);
-  const dateMap = Object.fromEntries(dateParts.map((p) => [p.type, p.value]));
-
-  const offsetParts = new Intl.DateTimeFormat(locale, {
-    timeZone,
-    timeZoneName: "longOffset",
-  }).formatToParts(probe);
-  const offsetLabel = offsetParts.find((p) => p.type === "timeZoneName")?.value || "GMT+00:00";
-  // eslint-disable-next-line -- SAST false positive: quantifiers are fixed-width \d{2}, no backtracking risk.
-  const offsetMatch = offsetLabel.match(/GMT([+-])(\d{2}):?(\d{2})?/);
-  const offsetSign = offsetMatch?.[1] === "-" ? -1 : 1;
-  const offsetMinutes = offsetMatch
-    ? offsetSign * (Number(offsetMatch[2]) * 60 + Number(offsetMatch[3] || "0"))
-    : 0;
-
-  const utcMidnightSameCalendarDay = Date.UTC(
-    Number(dateMap.year),
-    Number(dateMap.month) - 1,
-    Number(dateMap.day)
-  );
-  return new Date(utcMidnightSameCalendarDay - offsetMinutes * 60 * 1000);
-}
-
-/**
  * Resolves an entry from a language-keyed dictionary (email templates,
  * localized names, etc.), preferring `lang`, then `fallbackLang`, then the
  * first available entry. Centralizes this file's "index an object by a
@@ -101,8 +59,8 @@ function getByLanguage<T>(
 
 /**
  * 1. Scheduled Sweeper
- * Runs daily at 5:00 AM to sweep yesterday's treatments, clean up old sessions,
- * and dispatch emails via SendGrid.
+ * Runs daily at 5:00 AM: cleans up expired sessions, then emails a feedback link (via Resend)
+ * for every treatment completed since the last run that has no session or feedback yet.
  */
 export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone: "Asia/Jerusalem", timeoutSeconds: 300 }, async () => {
   const now = admin.firestore.Timestamp.now();
@@ -116,25 +74,28 @@ export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone
     logger.info(`Cleaned up ${expiredQuery.size} expired feedback sessions.`);
   }
 
-  // B. Sweeping treatments from yesterday (Israel calendar day, not UTC)
-  const yesterdayStart = getStartOfDayUtc("Asia/Jerusalem", 1);
-  const todayStart = getStartOfDayUtc("Asia/Jerusalem", 0);
-
-  const tsStart = admin.firestore.Timestamp.fromDate(yesterdayStart);
-  const tsEnd = admin.firestore.Timestamp.fromDate(todayStart);
-
-  const treatmentsSnapshot = await db.collection("treatments")
-    .where("createdTimestamp", ">=", tsStart)
-    .where("createdTimestamp", "<", tsEnd)
-    .where("status", "==", "Completed")
-    .get();
-
   // Fetch Config
   const configDoc = await db.collection("cfg_app_config").doc("main").get();
   const configData = configDoc.data() || {};
   const notificationSettings = configData.notificationSettings || {};
 
   const retentionDays = notificationSettings.feedbackRetentionDays || 7;
+
+  // B. Treatments completed recently. Picked by completion, not creation: a treatment created
+  // on one day and completed on another, or entered later for an earlier date, is still caught.
+  // A treatment has no completion time of its own, but updatedTimestamp is one: once a treatment
+  // is Completed the rules only let it change when feedback is recorded, and treatments with
+  // feedback are skipped below. The window is 48 hours, not 24, so a run that fails or starts
+  // late loses nothing; the duplicate check below keeps a treatment from being emailed twice.
+  // It never reaches back past the session retention, because an expired session is deleted
+  // (step A) and the duplicate check would no longer find it.
+  const lookbackHours = Math.min(48, Number(retentionDays) * 24);
+  const tsStart = admin.firestore.Timestamp.fromMillis(now.toMillis() - lookbackHours * 3600 * 1000);
+  // One range filter on one field, so no composite index is needed; status is checked in code
+  const recentSnapshot = await db.collection("treatments")
+    .where("updatedTimestamp", ">=", tsStart)
+    .get();
+  const completedTreatments = recentSnapshot.docs.filter((d) => d.data().status === "Completed");
   const secretsDoc = await db.collection("cfg_secrets").doc("main").get();
   const apiKey = (secretsDoc.data()?.emailApiKey || "").trim();
   const senderEmail = (notificationSettings.senderEmail || "").trim() || "noreply@beelive.biz";
@@ -150,8 +111,10 @@ export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone
 
   const emailPromises: Promise<unknown>[] = [];
   let processedCount = 0;
+  let sentCount = 0;
+  let failedCount = 0;
 
-  for (const doc of treatmentsSnapshot.docs) {
+  for (const doc of completedTreatments) {
     try {
       const treatment = doc.data();
 
@@ -291,8 +254,17 @@ export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone
               feedbackLink: link,
             },
           }
-        } as any).catch((err) => {
-          logger.error(`Resend error for patient ${patientId}`, err);
+        } as any).then(({ error }: { error: unknown }) => {
+          // Resend reports a refused send in the result, not by throwing
+          if (error) {
+            failedCount++;
+            logger.error(`Feedback email for treatment ${doc.id} (patient ${patientId}, template ${templateId}) refused by Resend:`, error);
+          } else {
+            sentCount++;
+          }
+        }).catch((err) => {
+          failedCount++;
+          logger.error(`Feedback email for treatment ${doc.id} (patient ${patientId}) could not reach Resend:`, err);
         })
       );
       processedCount++;
@@ -305,7 +277,8 @@ export const dailyFeedbackSweeper = onSchedule({ schedule: "0 5 * * *", timeZone
     await Promise.all(emailPromises);
   }
 
-  logger.info(`Feedback sweep complete. Generated sessions for ${processedCount} treatments.`);
+  logger.info(`Feedback sweep complete. ${completedTreatments.length} treatments completed in the last ${lookbackHours} hours; ` +
+    `generated sessions for ${processedCount}; emails accepted by Resend: ${sentCount}, failed: ${failedCount}.`);
 });
 
 /**
@@ -555,7 +528,8 @@ export const sendDocumentEmail = onCall({ enforceAppCheck: process.env.FUNCTIONS
 
     // 4. Send Email
     const resend = new Resend(apiKey);
-    await resend.emails.send({
+    // Resend reports a refused send in the result, not by throwing
+    const { error: sendError } = await resend.emails.send({
       to: patientEmail,
       from: senderEmail,
       template: {
@@ -567,6 +541,10 @@ export const sendDocumentEmail = onCall({ enforceAppCheck: process.env.FUNCTIONS
         },
       }
     });
+    if (sendError) {
+      logger.error(`Document email to patient ${patientId} (template ${templateId}) refused by Resend:`, sendError);
+      throw new HttpsError("internal", "Failed to send email.");
+    }
 
     logger.info(`Document email sent to patient ${patientId} by user ${caretakerId}`);
     return { success: true };
@@ -882,9 +860,11 @@ export const sendMissingProblemEmail = onCall({ enforceAppCheck: process.env.FUN
     const patientName = patientData.fullName || patientId;
 
     const resend = new Resend(apiKey);
+    // Resend reports a refused send in the result, not by throwing
+    let sendError: unknown = null;
 
     if (templateId) {
-      await resend.emails.send({
+      ({ error: sendError } = await resend.emails.send({
         to: adminEmail,
         from: senderEmail,
         template: {
@@ -900,10 +880,10 @@ export const sendMissingProblemEmail = onCall({ enforceAppCheck: process.env.FUN
             patientId: patientId,
           },
         }
-      } as any);
+      } as any));
     } else {
       // Fallback to raw HTML if no template is configured
-      await resend.emails.send({
+      ({ error: sendError } = await resend.emails.send({
         to: adminEmail,
         from: senderEmail,
         subject: `[ACTION REQUIRED] New Problem Report: ${String(problemName).replace(/[\r\n]+/g, " ")}`,
@@ -941,7 +921,11 @@ export const sendMissingProblemEmail = onCall({ enforceAppCheck: process.env.FUN
             </div>
           </div>
         `,
-      });
+      }));
+    }
+    if (sendError) {
+      logger.error(`Missing problem email${templateId ? ` (template ${templateId})` : ""} refused by Resend:`, sendError);
+      throw new HttpsError("internal", "Failed to send email.");
     }
 
     logger.info(`Missing problem email sent for "${problemName}" by user ${caretakerId}`);

@@ -34,7 +34,7 @@ export function zonedParts(date: Date, timeZone: string): ZonedParts {
 function offsetMinutes(date: Date, timeZone: string): number {
   const label = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" })
     .formatToParts(date).find((p) => p.type === "timeZoneName")?.value || "GMT+00:00";
-  // eslint-disable-next-line -- fixed-width \d{2} quantifiers, no backtracking risk (same as getStartOfDayUtc).
+  // eslint-disable-next-line -- fixed-width \d{2} quantifiers, no backtracking risk.
   const match = label.match(/GMT([+-])(\d{2}):?(\d{2})?/);
   if (!match) return 0;
   const sign = match[1] === "-" ? -1 : 1;
