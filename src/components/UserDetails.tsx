@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../firebase';
-import { AppUser } from '../types/user';
+import { AppUser, PatientListSort } from '../types/user';
 import { AppointmentPrefs } from '../types/appointments';
 import styles from './UserDetails.module.css';
 import { T, useT, useTranslationContext } from './T';
@@ -204,6 +204,8 @@ const UserDetails: React.FC<UserDetailsProps> = ({ user, onSave, onBack, isOnboa
     const yourProfileDetailsTitle = useT('Your Profile Details');
     const saveAndContinue = useT('Save and Continue');
     const saveChanges = useT('Save Changes');
+    const tSortByName = useT('Name (A to Z)');
+    const tSortByLastTreatment = useT('Last treatment date (newest first)');
 
     return (
         <div className={`${styles.container} ${fixedActions ? styles.containerFixedActions : ''}`} dir={isRtl ? 'rtl' : 'ltr'}>
@@ -421,6 +423,18 @@ const UserDetails: React.FC<UserDetailsProps> = ({ user, onSave, onBack, isOnboa
                                     </label>
                                 ))}
                             </div>
+                        </div>
+                        <div className={styles.field}>
+                            <label className={styles.label} htmlFor="patientListSort"><T>Default sort order of the patient list</T></label>
+                            <select
+                                id="patientListSort"
+                                value={formData.patientListSort === 'lastTreatment' ? 'lastTreatment' : 'name'}
+                                onChange={e => setFormData(prev => ({ ...prev, patientListSort: e.target.value as PatientListSort }))}
+                                className={styles.input}
+                            >
+                                <option value="name">{tSortByName}</option>
+                                <option value="lastTreatment">{tSortByLastTreatment}</option>
+                            </select>
                         </div>
                     </div>
                 )}

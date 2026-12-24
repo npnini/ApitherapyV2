@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { AppUser } from '../types/user';
+import { AppUser, PatientListSort } from '../types/user';
 import { JoinedPatientData } from '../types/patient';
 import { db } from '../firebase';
 import { collection, onSnapshot } from 'firebase/firestore';
-import { PlusCircle, User as UserIcon, Users, Edit, FileText, ChevronRight, ChevronLeft, Search, Mail, Phone, X, Check } from 'lucide-react';
+import { PlusCircle, User as UserIcon, Users, Edit, FileText, ChevronRight, ChevronLeft, Search, Mail, Phone, X, Check, ArrowUp, ArrowDown } from 'lucide-react';
 import styles from './PatientsDashboard.module.css';
 import Tooltip from './common/Tooltip';
 import { T, useT, useTranslationContext } from '../components/T';
@@ -29,6 +29,8 @@ interface PatientsDashboardProps {
   onOpenToday: () => void;
   /** Optional details to show (keys from config/patientListFields); the patient initials and actions are always shown. */
   visibleFields: string[];
+  /** The order the list opens in (My Profile → Patient list details). The caretaker can change it on the list for this visit. */
+  defaultSort?: PatientListSort;
 }
 
 /** Patient list filter pills (UI redesign Tier 2). "Series finished": sessions done reached the planned sessions. */
@@ -40,13 +42,27 @@ const LIST_FILTERS: { id: ListFilter; label: string }[] = [
   { id: 'finished', label: 'Treatment series finished' },
 ];
 
-const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, onAddPatient, onStartTreatment, onUpdatePatient, onShowTreatments, isSaving, caretakerId, treatmentCounts, detailsLoading = false, onOpenToday, visibleFields }) => {
+/** Patient list order: name A→Z, or last treatment date newest first (patients with no treatment last). */
+type ListSort = PatientListSort;
+const LIST_SORTS: { id: ListSort; label: string; Icon: typeof ArrowUp }[] = [
+  { id: 'name', label: 'Name', Icon: ArrowUp },
+  { id: 'lastTreatment', label: 'Last treatment date', Icon: ArrowDown },
+];
+
+const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, onAddPatient, onStartTreatment, onUpdatePatient, onShowTreatments, isSaving, caretakerId, treatmentCounts, detailsLoading = false, onOpenToday, visibleFields, defaultSort = 'name' }) => {
   const show = (field: string) => visibleFields.includes(field);
   const { language } = useTranslationContext();
   const now = useNow(60_000);
   const nextAppointments = useNextAppointments(caretakerId, now);
   const [searchTerm, setSearchTerm] = useState('');
   const [listFilter, setListFilter] = useState<ListFilter>('all');
+  // The list opens in the profile's default order; a choice made on the list lasts while the list is open.
+  // When the default is changed in My Profile, the list follows it.
+  const validDefaultSort: ListSort = LIST_SORTS.some(s => s.id === defaultSort) ? defaultSort : 'name';
+  const [listSort, setListSort] = useState<ListSort>(validDefaultSort);
+  useEffect(() => {
+    setListSort(validDefaultSort);
+  }, [validDefaultSort]);
   const [allProblems, setAllProblems] = useState<any[]>([]);
 
   useEffect(() => {
@@ -69,10 +85,12 @@ const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, o
   };
 
   const tSearchPlaceholder = useT('Search patients...');
+  const tSubtitle = useT('Your patients, their next meeting and their last treatment at a glance.');
   const tEditPatient = useT('Edit Patient Details');
   const tViewHistory = useT('View Treatment History');
   const tOpenToday = useT("Open today's appointments");
   const tFilterPatients = useT('Filter patients');
+  const tSortPatients = useT('Sort patients');
   const tSeriesFinished = useT('Treatment series finished');
   const tOverPlan = useT('More sessions than planned');
 
@@ -100,7 +118,26 @@ const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, o
   const filterCounts = Object.fromEntries(
     LIST_FILTERS.map(f => [f.id, searchedPatients.filter(p => matchesFilter(p, f.id)).length])
   ) as Record<ListFilter, number>;
-  const filteredPatients = searchedPatients.filter(p => matchesFilter(p, listFilter));
+  const lastTreatmentTime = (p: JoinedPatientData) => {
+    const t = p.medicalRecord?.lastTreatment ? new Date(p.medicalRecord.lastTreatment).getTime() : NaN;
+    return Number.isNaN(t) ? null : t;
+  };
+  const compareNames = (a: JoinedPatientData, b: JoinedPatientData) =>
+    (getFullName(a) || '').localeCompare(getFullName(b) || '', language, { sensitivity: 'base', numeric: true });
+  const filteredPatients = searchedPatients
+    .filter(p => matchesFilter(p, listFilter))
+    .sort((a, b) => {
+      if (listSort === 'lastTreatment') {
+        const ta = lastTreatmentTime(a);
+        const tb = lastTreatmentTime(b);
+        if (ta !== tb) {
+          if (ta === null) return 1; // no treatment yet: at the end
+          if (tb === null) return -1;
+          return tb - ta; // newest first
+        }
+      }
+      return compareNames(a, b);
+    });
 
   const isRtl = language === 'he';
 
@@ -160,9 +197,9 @@ const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, o
       <div className={styles.header}>
         <div className={styles.titleBlock}>
           <span className={styles.titleIcon} aria-hidden="true"><Users size={22} /></span>
-          <div>
+          <div className={styles.titleText}>
             <h2 className={styles.title}><T>Patients</T></h2>
-            <p className={styles.subtitle}><T>Your patients, their next meeting and their last treatment at a glance.</T></p>
+            <p className={styles.subtitle} title={tSubtitle}>{tSubtitle}</p>
           </div>
         </div>
         <div className={styles.headerActions}>
@@ -191,18 +228,40 @@ const PatientsDashboard: React.FC<PatientsDashboardProps> = ({ user, patients, o
         </div>
       </div>
 
-      <div className={styles.filterPills} role="group" aria-label={tFilterPatients}>
-        {LIST_FILTERS.map(f => (
-          <button
-            key={f.id}
-            type="button"
-            className={`${styles.filterPill} ${listFilter === f.id ? styles.filterPillOn : ''}`}
-            aria-pressed={listFilter === f.id}
-            onClick={() => setListFilter(f.id)}
-          >
-            <T>{f.label}</T> <bdi className={styles.filterCount}>({filterCounts[f.id]})</bdi>
-          </button>
-        ))}
+      <div className={styles.listControls}>
+        <div className={styles.controlRow}>
+          <span className={styles.controlLabel} aria-hidden="true"><T>Filter</T></span>
+          <div className={styles.filterPills} role="group" aria-label={tFilterPatients}>
+            {LIST_FILTERS.map(f => (
+              <button
+                key={f.id}
+                type="button"
+                className={`${styles.filterPill} ${listFilter === f.id ? styles.filterPillOn : ''}`}
+                aria-pressed={listFilter === f.id}
+                onClick={() => setListFilter(f.id)}
+              >
+                <T>{f.label}</T> <bdi className={styles.filterCount}>({filterCounts[f.id]})</bdi>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className={styles.controlRow}>
+          <span className={styles.controlLabel} aria-hidden="true"><T>Sort</T></span>
+          <div className={styles.filterPills} role="group" aria-label={tSortPatients}>
+            {LIST_SORTS.map(s => (
+              <button
+                key={s.id}
+                type="button"
+                className={`${styles.filterPill} ${styles.sortPill} ${listSort === s.id ? styles.filterPillOn : ''}`}
+                aria-pressed={listSort === s.id}
+                onClick={() => setListSort(s.id)}
+              >
+                <s.Icon size={14} strokeWidth={2.5} aria-hidden="true" />
+                <T>{s.label}</T>
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       <div className={styles.tableContainer}>

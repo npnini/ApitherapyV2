@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ref as sRef, getDownloadURL } from 'firebase/storage';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { ref as sRef, getBytes } from 'firebase/storage';
 import { storage } from '../../firebase';
 import { T, useT, useTranslationContext } from '../T';
 import { AppUser } from '../../types/user';
@@ -8,6 +8,9 @@ import { acceptUserTerms, logUserTermsDeclined, callableErrorMessage } from '../
 import { logger } from '../../utils/logger';
 import { getTermsStatements, TWO_STEP_VERIFICATION_SETTINGS_URL } from './termsStatements';
 import styles from './UserTermsAcceptance.module.css';
+
+// The PDF viewer (pdf.js) is large: loaded only when this screen opens
+const PdfViewer = lazy(() => import('../PdfViewer/PdfViewer'));
 
 interface UserTermsAcceptanceProps {
     user: AppUser;
@@ -38,7 +41,7 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
         : (user.preferredLanguage && languages.includes(user.preferredLanguage)) ? user.preferredLanguage
         : languages.includes('he') ? 'he' : (languages[0] || '');
     const [fileLang, setFileLang] = useState<string>(initialLang);
-    const [fileUrl, setFileUrl] = useState<string | null>(null);
+    const [fileBytes, setFileBytes] = useState<ArrayBuffer | null>(null);
     const [loadError, setLoadError] = useState(false);
     const [checked, setChecked] = useState(false);
     const [mfaChecked, setMfaChecked] = useState(false);
@@ -56,12 +59,13 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
 
     useEffect(() => {
         const path = files[fileLang]?.path;
-        if (!path) { setFileUrl(null); return; }
+        if (!path) { setFileBytes(null); return; }
         let cancelled = false;
         setLoadError(false);
-        setFileUrl(null);
-        getDownloadURL(sRef(storage, path))
-            .then(url => { if (!cancelled) setFileUrl(url); })
+        setFileBytes(null);
+        // The bytes feed the viewer, Download and Print (one read from Storage)
+        getBytes(sRef(storage, path))
+            .then(bytes => { if (!cancelled) setFileBytes(bytes); })
             .catch(err => {
                 logger.error('Failed to load User Terms file:', err);
                 if (!cancelled) setLoadError(true);
@@ -95,7 +99,8 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
     };
 
     // Layout (UserTermsAcceptance.module.css): one screen high. Header and footer stay visible;
-    // the document area in the middle takes the remaining height and scrolls inside the PDF viewer.
+    // the document area in the middle takes the remaining height. The PDF viewer (PdfViewer) shows
+    // the pages as wide as that area, with zoom, Download and Print in its toolbar.
     return (
         <div dir={direction} className={styles.page}>
             <div className={styles.card}>
@@ -121,11 +126,6 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
                                     ))}
                                 </div>
                             )}
-                            {fileUrl && (
-                                <a href={fileUrl} target="_blank" rel="noopener noreferrer" download className="text-sm underline text-blue-700">
-                                    <T>Download the Terms of Use (PDF)</T>
-                                </a>
-                            )}
                         </div>
                     </div>
                     <p className={styles.intro}>
@@ -134,10 +134,18 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
                 </div>
 
                 <div className={styles.document}>
-                    {fileUrl ? (
-                        <iframe src={fileUrl} title={tDocumentTitle} />
+                    {fileBytes ? (
+                        <Suspense fallback={<div className={styles.placeholder}><T>Loading...</T></div>}>
+                            <PdfViewer
+                                bytes={fileBytes}
+                                fileName={`Terms of Use ${version} (${fileLang}).pdf`}
+                                title={tDocumentTitle}
+                                downloadLabel={<T>Download the Terms of Use (PDF)</T>}
+                                printLabel={<T>Print the Terms of Use</T>}
+                            />
+                        </Suspense>
                     ) : (
-                        <div className="w-full h-full flex items-center justify-center text-gray-600 p-4 text-center">
+                        <div className={styles.placeholder}>
                             {loadError ? <T>The Terms of Use document could not be loaded. Please try again later.</T> : <T>Loading...</T>}
                         </div>
                     )}
@@ -179,7 +187,7 @@ const UserTermsAcceptance: React.FC<UserTermsAcceptanceProps> = ({ user, termsCo
                         <button
                             type="button"
                             onClick={handleAccept}
-                            disabled={!checked || !mfaChecked || busy || !fileUrl}
+                            disabled={!checked || !mfaChecked || busy || !fileBytes}
                             className={`${styles.button} ${styles.acceptButton}`}
                         >
                             <T>I accept</T>

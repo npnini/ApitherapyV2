@@ -9,6 +9,8 @@ export interface User {
 
 import { AppointmentPrefs } from './appointments';
 
+export type PatientListSort = 'name' | 'lastTreatment';
+
 export interface AppUser {
   uid: string;
   email: string;
@@ -32,6 +34,8 @@ export interface AppUser {
   appointmentPrefs?: AppointmentPrefs;
   /** Optional patient-list columns this caretaker shows (see config/patientListFields). Missing = all offered. */
   patientListFields?: string[];
+  /** Order the patient list opens in: 'name' = A to Z, 'lastTreatment' = newest treatment first. Missing = 'name'. */
+  patientListSort?: PatientListSort;
   /** 'sideBySide' = show the treatment history next to the treatment on wide screens. Missing = 'single'. */
   treatmentLayout?: 'single' | 'sideBySide';
   /** 'todayAndPatients' = show the patient list next to today's agenda on wide screens. Missing = 'todayOnly'. */

@@ -767,7 +767,7 @@ const AppInner: React.FC = () => {
         const effectiveUser = impersonatedUser || appUser;
 
         const patientsDashboardEl = (
-            <PatientsDashboard user={appUser} visibleFields={getVisiblePatientListFields(appConfig?.patientListSettings?.availableFields, effectiveUser?.patientListFields)} patients={patients} onAddPatient={handleAddPatient} onUpdatePatient={handleUpdatePatient} onShowTreatments={handleShowTreatments} onStartTreatment={handleStartTreatmentFlow} isSaving={saveStatus === 'saving'} caretakerId={viewAsCaretakerId || appUser.uid} treatmentCounts={treatmentCounts} detailsLoading={patientDetailsLoading} onOpenToday={handleTodayClick} />
+            <PatientsDashboard user={appUser} visibleFields={getVisiblePatientListFields(appConfig?.patientListSettings?.availableFields, effectiveUser?.patientListFields)} defaultSort={effectiveUser?.patientListSort} patients={patients} onAddPatient={handleAddPatient} onUpdatePatient={handleUpdatePatient} onShowTreatments={handleShowTreatments} onStartTreatment={handleStartTreatmentFlow} isSaving={saveStatus === 'saving'} caretakerId={viewAsCaretakerId || appUser.uid} treatmentCounts={treatmentCounts} detailsLoading={patientDetailsLoading} onOpenToday={handleTodayClick} />
         );
 
         // Today's agenda; wide screens can also show the patient list next to it (My Profile → Screen layout).
